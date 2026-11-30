@@ -21,8 +21,10 @@ class PngStripDataSource(private val upstream: DataSource) : DataSource {
 
     override fun open(dataSpec: DataSpec): Long {
         head = null; headPos = 0; checked = false
-        upstream.open(dataSpec)
-        return C.LENGTH_UNSET.toLong()
+        val len = upstream.open(dataSpec)
+        // Report the real length: without it ExoPlayer can't seek TS/MP3/AAC files and restarts them at 0
+        val stripped = fillHead()
+        return if (len == C.LENGTH_UNSET.toLong()) len else len - stripped
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
@@ -38,7 +40,8 @@ class PngStripDataSource(private val upstream: DataSource) : DataSource {
         return upstream.read(buffer, offset, length)
     }
 
-    private fun fillHead() {
+    /** Reads the first bytes; returns how many were dropped as a PNG disguise. */
+    private fun fillHead(): Int {
         checked = true
         val buf = ByteArray(8192)
         var size = 0
@@ -59,6 +62,7 @@ class PngStripDataSource(private val upstream: DataSource) : DataSource {
         }
         head = buf.copyOfRange(start, size)
         headPos = 0
+        return start
     }
 
     override fun addTransferListener(transferListener: TransferListener) = upstream.addTransferListener(transferListener)

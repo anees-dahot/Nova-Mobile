@@ -1081,7 +1081,11 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
             // FFmpeg audio (AC3, E-AC3, DTS, TrueHD) when the phone has no decoder for it: MKV downloads often carry Dolby/DTS
             .setExtensionRendererMode(androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         val exo = ExoPlayer.Builder(this, renderers)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource,
+                // Files with no seek index (TS, MP3, AAC, odd MP4/MKV): estimate positions from bitrate instead of refusing to seek
+                androidx.media3.extractor.DefaultExtractorsFactory()
+                    .setConstantBitrateSeekingEnabled(true)
+                    .setConstantBitrateSeekingAlwaysEnabled(true)))
             .setLoadControl(loadControl)
             .setTrackSelector(selector)
             .setBandwidthMeter(meter)

@@ -73,7 +73,7 @@ object Updater {
             val rel = withContext(Dispatchers.IO) { latest() }
             // Only an "up to date" answer starts the quiet period; a newer version keeps being offered
             if (rel != null && !isNewer(rel.version, BuildConfig.VERSION_NAME)) LocalStore.setLastUpdateCheck(System.currentTimeMillis())
-            if (activity.isFinishing) return@launch
+            if (activity.isFinishing || activity.isDestroyed) return@launch
             when {
                 rel == null -> if (manual) toast(activity, "Couldn't reach GitHub")
                 !isNewer(rel.version, BuildConfig.VERSION_NAME) -> if (manual) toast(activity, "You're on the latest version (${BuildConfig.VERSION_NAME})")
@@ -142,7 +142,7 @@ object Updater {
     private class Sheet(val act: Activity, val scope: LifecycleCoroutineScope, val rel: Release) {
         companion object { var last: Sheet? = null }
         private val dialog = Dialog(act, android.R.style.Theme_Translucent_NoTitleBar_Fullscreen).apply {
-            setOnDismissListener { sheetOpen = false; last = null }
+            setOnDismissListener { job?.cancel(); sheetOpen = false; if (last === this@Sheet) last = null }
         }
 
         /** Opened from the "update available" notification: the user already said yes. */
@@ -229,7 +229,6 @@ object Updater {
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
             dialog.setContentView(scrim)
             dialog.window?.apply { setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)); setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT) }
-            dialog.setOnDismissListener { job?.cancel() }
             sheetOpen = true; last = this
             dialog.show()
             sheet.translationY = 500f.dp

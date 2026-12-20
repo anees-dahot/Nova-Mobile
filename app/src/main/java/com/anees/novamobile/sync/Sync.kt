@@ -104,7 +104,7 @@ object Sync {
         LocalStore.setSyncToken("${service}_state", null)
         val (st, at) = saved.split(":").let { it[0] to (it.getOrNull(1)?.toLongOrNull() ?: 0L) }
         if (System.currentTimeMillis() - at > 10 * 60_000) return false
-        return got == null || got == st
+        return got != null && got == st
     }
 }
 

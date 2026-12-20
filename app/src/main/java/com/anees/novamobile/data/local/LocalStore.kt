@@ -40,6 +40,7 @@ data class Settings(
     val dlStorage: Int = 0,                // 0 internal, 1 SD card / second storage
     val notifyDownloadDone: Boolean = true,
     val notifyDownloadProblem: Boolean = true,
+    val dnsMode: Int = 0,                  // 0 auto (DoH when a host is blocked), 1 system only, 2+ always DoH: Cloudflare / Google / Quad9 / AdGuard
     val autoSaveGallery: Boolean = false   // copy each finished download into Movies/Nova (uses the space twice)
 )
 
@@ -104,6 +105,12 @@ object LocalStore {
 
     fun subtitleFor(key: String): String? = prefs.getString("sub_$key", null)          // language code, "off", or null
     fun setSubtitleFor(key: String, lang: String) = prefs.edit().putString("sub_$key", lang).apply()
+
+    /** Manual sync, per title+season+episode or download id: subtitle offset and audio delay in ms (null = never set). */
+    fun subOffset(key: String): Long? = if (prefs.contains("ssync_$key")) prefs.getLong("ssync_$key", 0) else null
+    fun setSubOffset(key: String, ms: Long) = prefs.edit().putLong("ssync_$key", ms).apply()
+    fun audioDelay(key: String): Long? = if (prefs.contains("async_$key")) prefs.getLong("async_$key", 0) else null
+    fun setAudioDelay(key: String, ms: Long) = prefs.edit().putLong("async_$key", ms).apply()
 
     /** Download retry counts survive the app being closed (no endless retry storm after restarts). */
     fun dlAttempts(id: String): Int = prefs.getInt("dlatt_$id", 0)
@@ -245,10 +252,19 @@ object LocalStore {
 
     /** How long the last successful search took (ms), for Settings → Sources. */
     fun providerSpeed(name: String): Long = prefs.getLong("prov_ms_$name", 0)
-    fun setProviderSpeed(name: String, ms: Long) = prefs.edit().putLong("prov_ms_$name", ms).apply()
+    fun setProviderSpeed(name: String, ms: Long) {
+        prefs.edit().putLong("prov_ms_$name", ms).apply()
+        com.anees.novamobile.data.health.SourceHealth.latency(name, ms)
+    }
 
-    fun reportProvider(name: String, ok: Boolean) =
+    fun reportProvider(name: String, ok: Boolean) {
         prefs.edit().putInt("prov_$name", (providerScore(name) + if (ok) 3 else -1).coerceIn(-10, 20)).apply()
+        com.anees.novamobile.data.health.SourceHealth.record(name, ok)
+    }
+
+    /** Decaying per-source / per-host health, as JSON ([com.anees.novamobile.data.health.SourceHealth]). */
+    fun healthJson(): String? = prefs.getString("health", null)
+    fun saveHealthJson(json: String) = prefs.edit().putString("health", json).apply()
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 

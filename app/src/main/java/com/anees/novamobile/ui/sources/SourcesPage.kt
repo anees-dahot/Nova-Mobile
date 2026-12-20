@@ -207,7 +207,7 @@ class SourcesPage(
         val fit = when { best <= 0 -> 500; best <= wantH -> 2000 - (wantH - best); else -> 1000 - (best - wantH) / 2 }
         val langs = langsOf(e)
         val pen = CutRules.penalty(e.sec, e.meta, expectedMin, movie, card.title)
-        return fit + pen + (if (wantLang != null && wantLang in langs) 3000 else 0) + langs.size * 20 +
+        return fit + pen + (com.anees.novamobile.data.health.SourceHealth.rank(healthName(e)) * 60).toInt() + (if (wantLang != null && wantLang in langs) 3000 else 0) + langs.size * 20 +
             (if (e.qs.any { it.mp4 }) 100 else 0) + (if (e.sec > 0) 50 else 0)
     }
 
@@ -231,7 +231,14 @@ class SourcesPage(
         list.removeAllViews()
         list.addView(autoCard())
         if (entries.isEmpty() && !done) repeat(3) { list.addView(skeleton()) }
-        entries.sortedByDescending { rank(it) }.forEach { list.addView(sourceCard(it)) }
+        // Grouped by quality tier (4K first); inside a tier: your pick, language, cut, health, speed
+        val groups = QualityTiers.group(entries, { tierHeight(it) }, { rank(it).toDouble() })
+        val topEntry = QualityTiers.best(entries, { tierHeight(it) }, { healthOf(it) + (if (saved?.first == it.pr.provider) 100.0 else 0.0) })
+        groups.forEach { (tier, es) ->
+            list.addView(text(tier.label.uppercase(), 11.5f, Ui.TEXT3, bold = true).apply {
+                letterSpacing = 0.1f; setPadding(4.dp, 10.dp, 4.dp, 6.dp) })
+            es.forEach { list.addView(sourceCard(it, it === topEntry)) }
+        }
         if (moreOptions != null) list.addView(text("More options (quality, episodes)…", 14f, Ui.ACCENT).apply {
             setPadding(4.dp, 16.dp, 4.dp, 8.dp)
             setOnClickListener { dialog.dismiss(); moreOptions.invoke() }
@@ -251,7 +258,13 @@ class SourcesPage(
         saved?.let { addView(text("Following your pick: ${name(it.first)}" + if (it.second > 0) " · ${it.second}p" else "", 12f, Ui.ACCENT).apply { setPadding(0, 4.dp, 0, 0) }) }
     }
 
-    private fun sourceCard(e: Entry): View {
+    private fun tierHeight(e: Entry): Int = QualityTiers.judgedHeight(e.qs.map { it.height }.ifEmpty { listOf(e.pr.height) }, wantH)
+        .takeIf { it > 0 } ?: e.pr.qualities.maxOfOrNull { it.height } ?: 0
+
+    private fun healthName(e: Entry) = StreamExtractor.splitPick(e.pr.provider).first
+    private fun healthOf(e: Entry) = com.anees.novamobile.data.health.SourceHealth.rank(healthName(e))
+
+    private fun sourceCard(e: Entry, best: Boolean = false): View {
         val now = playingUrl != null && (e.pr.stream?.url == playingUrl || e.pr.stream?.options?.any { it.url == playingUrl } == true)
         val mine = saved?.first == e.pr.provider
         val cut = cutOf(e)
@@ -262,8 +275,13 @@ class SourcesPage(
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                 addView(text(name(e.pr.provider), 15f, Ui.TEXT, bold = true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END },
                     LinearLayout.LayoutParams(0, -2, 1f))
-                (if (now) "PLAYING" else if (mine) "YOUR PICK" else null)?.let {
+                (if (now) "PLAYING" else if (mine) "YOUR PICK" else if (best) "BEST AVAILABLE" else null)?.let {
                     addView(text(it, 10.5f, Ui.ACCENT, bold = true).apply { letterSpacing = 0.08f; setPadding(8.dp, 0, 0, 0) })
+                }
+                // Health: green / amber / red dot and success rate of this source (recent results count most)
+                com.anees.novamobile.data.health.SourceHealth.percent(healthName(e))?.let { pct ->
+                    addView(text("●", 11f, healthColor(pct)).apply { setPadding(10.dp, 0, 3.dp, 0) })
+                    addView(text("$pct%", 11.5f, Ui.TEXT2))
                 }
                 addView(text(if (e.sec > 0) StreamLength.format(e.sec) else "—", 13f, Ui.TEXT2, bold = true).apply { setPadding(10.dp, 0, 0, 0) })
             })
@@ -332,6 +350,8 @@ class SourcesPage(
         textSize = 13.5f; setTextColor(Ui.TEXT)
         setOnClickListener { Ui.tick(it); if (now && q.height == 0) dialog.dismiss() else pick(e, q) }
     }
+
+    private fun healthColor(pct: Int) = when { pct >= 75 -> 0xFF30D158.toInt(); pct >= 45 -> 0xFFFFB340.toInt(); else -> 0xFFFF6B6B.toInt() }
 
     private fun ForegroundColor(c: Int) = android.text.style.ForegroundColorSpan(c)
 

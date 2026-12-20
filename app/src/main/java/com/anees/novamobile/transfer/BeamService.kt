@@ -104,7 +104,6 @@ class BeamService : Service() {
                 if (!direct && !hotspot && ips.isEmpty()) throw java.io.IOException("Turn on Wi-Fi (or connect both phones to the same Wi-Fi) and try again")
                 state = State(Beam.Invite(ssid, pass, port, token, ips, hs, hp), band)
                 Log.i(TAG, "sending: direct=$direct band=$band ips=$ips port=$port")
-                if (com.anees.novamobile.BuildConfig.DEBUG) Log.d(TAG, "invite: ${state.invite!!.encode()}")
                 tick(srv)
             } catch (e: Exception) {
                 Log.w(TAG, "can't start sending", e)

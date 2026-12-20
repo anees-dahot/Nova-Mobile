@@ -104,7 +104,8 @@ class WebStreamSniffer(private val ctx: Context, private val host: FrameLayout) 
                     if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER) &&
                         androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
                         androidx.webkit.WebViewCompat.addWebMessageListener(wv, "novaInfo", setOf("*")) { _, msg, origin, _, _ ->
-                            msg.data?.takeIf { it.length < 200_000 }?.let { synchronized(frameInfo) { frameInfo += it } }
+                            // Origins are unknown (players live in third-party iframes), so check the shape and bound the volume instead
+                            msg.data?.takeIf { it.length < 200_000 && it.trimStart().startsWith("{") }?.let { synchronized(frameInfo) { if (frameInfo.size < 64) frameInfo += it } }
                             Log.d(TAG, "frame info from $origin")
                         }
                         androidx.webkit.WebViewCompat.addDocumentStartJavaScript(wv, FRAME_JS, setOf("*"))
@@ -137,7 +138,7 @@ class WebStreamSniffer(private val ctx: Context, private val host: FrameLayout) 
                                 if (!cont.isActive) return@postDelayed
                                 var done = false
                                 val give = { info: String? -> if (!done) { done = true
-                                    finish(enrich(hitRef.get()!!.copy(subtitles = subList()), listOfNotNull(info?.let { decodeJs(it) }) + synchronized(frameInfo) { frameInfo.toList() })) } }
+                                    hitRef.get()?.let { h -> finish(enrich(h.copy(subtitles = subList()), listOfNotNull(info?.let { decodeJs(it) }) + synchronized(frameInfo) { frameInfo.toList() })) } } }
                                 runCatching { wv.evaluateJavascript(PLAYER_INFO_JS) { r -> give(r) } }.onFailure { give(null) }
                                 main.postDelayed({ give(null) }, 700)
                             }, 500)

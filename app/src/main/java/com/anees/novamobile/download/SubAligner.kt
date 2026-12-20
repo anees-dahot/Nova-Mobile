@@ -56,7 +56,7 @@ object SubAligner {
     private const val MAX_LAG = 5 * 60 * 1000 / FRAME_MS
     /** Bump when the method changes, so finished downloads are matched again. */
     private const val VERSION = 3
-    private val SCALES = doubleArrayOf(1.0, 25 / 23.976, 23.976 / 25, 24 / 23.976, 23.976 / 24, 25.0 / 24, 24.0 / 25)
+    private val SCALES = doubleArrayOf(1.0, 25 / 23.976, 23.976 / 25, 24 / 23.976, 23.976 / 24, 25.0 / 24, 24.0 / 25, 30 / 29.97, 29.97 / 30)
 
     private val lock = Mutex()
     private val repo by lazy { MediaRepository() }
@@ -69,6 +69,9 @@ object SubAligner {
 
     private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences("sub_align", Context.MODE_PRIVATE)
     fun done(ctx: Context, id: String) = prefs(ctx).getInt(id, 0) >= VERSION
+    /** Not matched yet, and not tried in the last 6 hours (a run that found no subtitles is retried later). */
+    fun due(ctx: Context, id: String) = !done(ctx, id) && System.currentTimeMillis() - prefs(ctx).getLong("$id:tried", 0) > RETRY_MS
+    private const val RETRY_MS = 6 * 3_600_000L
 
     /** After a download finishes: match its subtitles in the background. */
     @OptIn(DelicateCoroutinesApi::class)
@@ -89,7 +92,7 @@ object SubAligner {
      * OpenSubtitles versions all compete. [force] runs again even when it was done before.
      */
     suspend fun ensure(ctx: Context, id: String, force: Boolean = false): Result = lock.withLock {
-        if (!force && done(ctx, id)) return Result(Outcome.SKIPPED)
+        if (!force && !due(ctx, id)) return Result(Outcome.SKIPPED)
         val d = NovaDownloads.get(ctx, id)?.takeIf { it.state == Download.STATE_COMPLETED } ?: return Result(Outcome.SKIPPED)
         val meta = DownloadMeta.of(d) ?: return Result(Outcome.SKIPPED)
         val speech = speech(ctx, d)
@@ -107,16 +110,18 @@ object SubAligner {
             .onFailure { Log.w(TAG, "built-in subtitles of $id unreadable: ${it.message}") }.getOrDefault(emptyList())
             .map { it to "built-in ${it.name}" }
         // Subtitles that came with the video (the source's, or built into the file) are made for it: they are kept,
-        // and only moved when the audio says so clearly. OpenSubtitles is asked only when the video brought none.
+        // and only moved when the audio says so clearly. When none of them lines up surely, OpenSubtitles versions compete too.
         val withVideo = mine.map { it.first to it.first.name } + builtIn
-        val online = if (withVideo.isNotEmpty()) emptyList() else runCatching {
+        fun score(c: List<Pair<File, String>>) = c.mapNotNull { (f, name) -> read(f)?.let { cues -> Triple(f, cues, fit(speech, cues)).also { Log.i(TAG, "subtitles $id  $name: ${it.third}") } } }
+        val scoredVideo = score(withVideo)
+        val online = if (scoredVideo.any { it.third.confident }) emptyList() else runCatching {
             val t = StreamExtractor.resolveTarget(meta.card, meta.season, meta.episode, repo) ?: return@runCatching emptyList()
             withTimeoutOrNull(30_000) { OpenSubs.versions(t, repo, listOf(want)) }.orEmpty()
                 .filter { it.lang == want }.take(6)
                 .mapNotNull { v -> runCatching { SubtitleCleaner.cleaned(ctx, v.url, RetrofitClient.base, emptyMap()) }.getOrNull()?.let { it to v.release } }
         }.getOrDefault(emptyList())
         val candidates = withVideo + online
-        val scored = candidates.mapNotNull { (f, name) -> read(f)?.let { c -> Triple(f, c, fit(speech, c)).also { Log.i(TAG, "subtitles $id  $name: ${it.third}") } } }
+        val scored = scoredVideo + score(online)
         // A sure match wins; with none, the video's own subtitle (or the most downloaded one) as it is
         val best = scored.filter { it.third.confident }.maxByOrNull { it.third.score }
             ?: scored.firstOrNull()?.let { (f, c, fit) -> Triple(f, c, Fit(fit.base, 1.0, 0, fit.base)) }
@@ -140,7 +145,8 @@ object SubAligner {
             val fit = fit(speech, cues)
             if (fit.moved && fit.confident) { writeVtt(f, apply(cues, fit)); changed = true; Log.i(TAG, "subtitles $id ${f.name}: $fit") }
         }
-        prefs(ctx).edit().putInt(id, VERSION).apply()
+        // Nothing saved: not marked done, so it is asked again later
+        prefs(ctx).edit().apply { if (best != null) putInt(id, VERSION) else putLong("$id:tried", System.currentTimeMillis()) }.apply()
         Result(when { changed -> Outcome.CHANGED; best == null -> Outcome.NO_SUBTITLES; else -> Outcome.ALREADY_GOOD }, out)
     }
 

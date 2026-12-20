@@ -43,6 +43,8 @@ import java.util.concurrent.atomic.AtomicLong
  */
 @UnstableApi
 object BeamLink {
+    private const val MAX_SUB_BYTES = 5L * 1024 * 1024
+    private const val MAX_JSON_BYTES = 1L * 1024 * 1024
     private const val TAG = "Beam"
 
     class Peer(val host: String, val port: Int, val token: String, val direct: Boolean, val network: android.net.Network? = null) {
@@ -151,7 +153,7 @@ object BeamLink {
     suspend fun list(p: Peer): List<Beam.Offer> = withContext(Dispatchers.IO) {
         p.http.newCall(req(p, "/list")).execute().use { r ->
             if (!r.isSuccessful) throw IOException("The other phone refused (${r.code})")
-            gson.fromJson<List<Beam.Offer>>(r.body!!.string(), object : TypeToken<List<Beam.Offer>>() {}.type)
+            gson.fromJson<List<Beam.Offer>>(r.peekBody(MAX_JSON_BYTES).string(), object : TypeToken<List<Beam.Offer>>() {}.type)
         }
     }
 
@@ -232,7 +234,7 @@ object BeamLink {
     private fun manifest(p: Peer, id: String): List<Beam.Piece> =
         p.http.newBuilder().readTimeout(5, TimeUnit.MINUTES).build().newCall(req(p, "/manifest?id=${Uri.encode(id)}")).execute().use { r ->
             if (!r.isSuccessful) throw IOException("piece list refused (${r.code})")
-            gson.fromJson<List<Beam.Piece>>(r.body!!.string(), object : TypeToken<List<Beam.Piece>>() {}.type)
+            gson.fromJson<List<Beam.Piece>>(r.peekBody(MAX_JSON_BYTES).string(), object : TypeToken<List<Beam.Piece>>() {}.type)
         }
 
     /** Sidecar subtitle files; returns the meta pointing at this phone's copies. */
@@ -247,7 +249,10 @@ object BeamLink {
             runCatching {
                 p.http.newCall(req(p, "/f?id=${Uri.encode(o.id)}&i=$i")).execute().use { r ->
                     if (!r.isSuccessful) return@use null
-                    val bytes = r.body!!.bytes()
+                    val body = r.body!!
+                    if (body.contentLength() > MAX_SUB_BYTES) return@use null
+                    val bytes = body.source().let { src -> okio.Buffer().also { b -> src.read(b, MAX_SUB_BYTES + 1) } }.readByteArray()
+                    if (bytes.size > MAX_SUB_BYTES) return@use null
                     p.bytes.addAndGet(bytes.size.toLong())
                     File(subDir, "beam_${o.id.hashCode()}_$i.${if (String(bytes, 0, minOf(bytes.size, 16)).contains("WEBVTT")) "vtt" else "srt"}")
                         .apply { writeBytes(bytes) }.absolutePath

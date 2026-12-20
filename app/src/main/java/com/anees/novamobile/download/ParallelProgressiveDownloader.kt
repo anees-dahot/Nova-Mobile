@@ -51,8 +51,8 @@ class ParallelProgressiveDownloader(request: DownloadRequest, private val factor
         private const val TAIL_PIECE = 512L * 1024
         private const val PIECE_SECONDS = 8L
         private const val MAX_CONNS = 6
-        private const val MIN_CONNS = 2
-        private const val SLOW_BPS = 300L * 1024
+        private const val MIN_CONNS = 4
+        private const val SLOW_BPS = 150L * 1024
         private const val SPLIT_MIN = 2L * 1024 * 1024
         private const val SPLIT_SECONDS = 8L
         private val pool = Executors.newCachedThreadPool()
@@ -227,6 +227,7 @@ class ParallelProgressiveDownloader(request: DownloadRequest, private val factor
                         current[worker] = w
                         try { w.cache(); break }
                         catch (e: Throwable) {
+                            if (e is VirtualMachineError) { errors += e; giveBack(p); return@submit }   // OOM etc.: never retry
                             if (cancelled || e is InterruptedException) { giveBack(p); return@submit }
                             if (retired[worker]) { giveBack(p); return@submit }   // handed back; a core connection finishes it
                             if (split.get(worker) == 1) { giveBack(p); break }   // endgame cut: the rest is shared out

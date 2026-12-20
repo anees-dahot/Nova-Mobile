@@ -31,7 +31,12 @@ object RetrofitClient {
     private object BlockRetry : okhttp3.Interceptor {
         override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
             val req = chain.request()
-            return try { chain.proceed(req) } catch (e: java.io.IOException) {
+            return try {
+                chain.proceed(req).also { r ->
+                    // 451 "unavailable for legal reasons": the ISP's block page; once more over DoH
+                    if (r.code == 451 && req.body?.isOneShot() != true && FastDns.suspectBlock(req.url.host)) { r.close(); return chain.proceed(req) }
+                }
+            } catch (e: java.io.IOException) {
                 val blockLike = e is javax.net.ssl.SSLException || e is java.net.ConnectException ||
                     e is java.net.NoRouteToHostException ||
                     (e is java.net.SocketException && e.message?.contains("reset", true) == true)

@@ -25,7 +25,7 @@ object OpenSubs {
     /** A found subtitle: its .gz link and two-letter language. */
     data class Sub(val url: String, val lang: String)
 
-    private val jobs = HashMap<String, Deferred<List<Sub>>>()
+    private val jobs = LinkedHashMap<String, Deferred<List<Sub>>>()
 
     private fun key(t: StreamExtractor.Target) = "${t.tmdbId}:${t.isMovie}:${t.season}:${t.episode}"
 
@@ -33,6 +33,9 @@ object OpenSubs {
     @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
     fun prefetch(t: StreamExtractor.Target, repo: MediaRepository, langs: List<String>): Deferred<List<Sub>> = synchronized(jobs) {
         val k = key(t)
+        // Bound the cache: drop failed/cancelled entries, then the oldest finished ones
+        jobs.entries.removeAll { it.value.isCompleted && (it.value.isCancelled || runCatching { it.value.getCompleted() }.isFailure) }
+        while (jobs.size >= 32) { val old = jobs.entries.firstOrNull { it.value.isCompleted } ?: break; jobs.remove(old.key) }
         jobs.getOrPut(k) {
             GlobalScope.async(Dispatchers.IO) {
                 runCatching { search(t, repo, langs) }.getOrElse {
@@ -79,22 +82,39 @@ object OpenSubs {
     }
 
     private suspend fun query(t: StreamExtractor.Target, repo: MediaRepository, langs: List<String>): JSONArray? {
-        val imdb = imdbOf(t, repo)?.removePrefix("tt")?.trimStart('0') ?: return null
         val codes = langs.distinct().mapNotNull { ISO3[it] }.ifEmpty { listOf("eng") }
-        val path = buildString {
-            if (!t.isMovie) append("/episode-${t.episode}")
-            append("/imdbid-$imdb")
-            if (!t.isMovie) append("/season-${t.season}")
-            append("/sublanguageid-${codes.joinToString(",")}")
+        val tail = "/sublanguageid-${codes.joinToString(",")}"
+        val ep = if (t.isMovie) "" else "/episode-${t.episode}"
+        val se = if (t.isMovie) "" else "/season-${t.season}"
+        val imdb = runCatching { imdbOf(t, repo) }.getOrNull()?.removePrefix("tt")?.trimStart('0')?.takeIf { it.isNotEmpty() }
+        var failed: Exception? = null
+        if (imdb != null) {
+            try { fetch("$ep/imdbid-$imdb$se$tail").takeIf { it.length() > 0 }?.let { return it } } catch (e: java.io.IOException) { failed = e }
         }
-        val body = withContext(Dispatchers.IO) {
-            val req = Request.Builder().url(API + path).header("X-User-Agent", "TemporaryUserAgent").build()
-            RetrofitClient.base.newCall(req).execute().use {
-                if (!it.isSuccessful) throw java.io.IOException("HTTP ${it.code}")
-                it.body?.string()
-            }
-        } ?: return null
-        return JSONArray(body)
+        // No IMDb id, or nothing under it: by title
+        val title = t.title?.trim()?.takeIf { it.isNotEmpty() }
+        if (title != null) {
+            try { return fetch("$ep/query-${android.net.Uri.encode(title.lowercase())}$se$tail") } catch (e: java.io.IOException) { failed = e }
+        }
+        failed?.let { throw it }
+        return null
+    }
+
+    /** One search, retried once after a short wait on a network error, rate limit or server error. */
+    private suspend fun fetch(path: String): JSONArray = withContext(Dispatchers.IO) {
+        var last: java.io.IOException? = null
+        for (attempt in 0..1) {
+            if (attempt > 0) kotlinx.coroutines.delay(1500)
+            try {
+                val req = Request.Builder().url(API + path).header("X-User-Agent", "TemporaryUserAgent").build()
+                val body = RetrofitClient.base.newCall(req).execute().use {
+                    if (!it.isSuccessful) throw java.io.IOException("HTTP ${it.code}")
+                    it.body?.string()
+                }
+                return@withContext if (body.isNullOrBlank()) JSONArray() else JSONArray(body)
+            } catch (e: java.io.IOException) { last = e }
+        }
+        throw last!!
     }
 
     private suspend fun imdbOf(t: StreamExtractor.Target, repo: MediaRepository): String? =

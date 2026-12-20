@@ -30,7 +30,7 @@ object MultimoviesSource {
 
     private const val TAG = "NovaTV"
     private const val LANDING_URL = "https://multimovies.wtf/"
-    private const val SEED_DOMAIN = "https://m1.multimovies.courses"
+    private const val SEED_DOMAIN = "https://m1.multimovies.bar"
     private val LIVE_DOMAIN = Regex("""^https://(?:[a-z0-9-]+\.)?multimovies\.[a-z]{2,10}$""")
     private const val MIN_MATCH = 0.45
     private const val EXTRACT_BUDGET_MS = 14_000L

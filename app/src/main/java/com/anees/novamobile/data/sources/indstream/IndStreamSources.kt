@@ -38,9 +38,9 @@ object IndStreamSources {
 
     private fun json(text: String?): JSONObject? = text?.let { runCatching { JSONObject(it) }.getOrNull() }
 
-    // ── NetMirror (net79.cc): TMDB id → signed mp4s, one subject per dub ─────────────
+    // ── NetMirror (net78.cc): TMDB id → signed mp4s, one subject per dub ─────────────
 
-    private const val NM_BASE = "https://net79.cc"
+    private const val NM_BASE = "https://net78.cc"
     private const val NM_PLAY_REFERER = "https://videodownloader.site/"
 
     /** App audio setting → NetMirror variant language ("Hindi dub" → "hindi"). */

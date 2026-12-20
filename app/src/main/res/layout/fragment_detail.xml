@@ -26,6 +26,11 @@
                 <TextView android:id="@+id/detail_meta"
                     android:layout_width="wrap_content" android:layout_height="wrap_content"
                     android:textColor="@color/nova_white70" android:textSize="12sp" android:layout_marginTop="6dp"/>
+                <!-- Next episode countdown (airing shows only) -->
+                <TextView android:id="@+id/detail_next" android:visibility="gone"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:textColor="@color/nova_accent" android:textSize="13sp" android:fontFamily="sans-serif-medium"
+                    android:layout_marginTop="6dp"/>
 
                 <!-- Play + Versions (every source, cut and quality) side by side -->
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"

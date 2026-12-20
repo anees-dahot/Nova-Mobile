@@ -115,6 +115,49 @@ object AiringCalendar {
         }
     }
 
+    /**
+     * The one next episode of [card] for the detail page: TMDB next_episode_to_air (date only, so [AiringEp.exactTime] false)
+     * or AniList nextAiringEpisode (exact). Null when nothing is scheduled or the lookup fails.
+     */
+    suspend fun next(card: MediaCard): AiringEp? = withContext(Dispatchers.IO) {
+        runCatching {
+            if (card.type == com.anees.novamobile.data.model.MediaType.ANIME) {
+                val q = "query(\$id:Int){Media(id:\$id){nextAiringEpisode{airingAt episode}}}"
+                val body = JSONObject().put("query", q).put("variables", JSONObject().put("id", card.aniListId ?: card.id)).toString()
+                    .toRequestBody("application/json".toMediaType())
+                val n = http.newCall(Request.Builder().url("https://graphql.anilist.co").post(body).build()).execute().use {
+                    if (!it.isSuccessful) return@use null
+                    JSONObject(it.body?.string() ?: "{}").optJSONObject("data")?.optJSONObject("Media")?.optJSONObject("nextAiringEpisode")
+                } ?: return@runCatching null
+                AiringEp(card, 0, n.getInt("episode"), "", n.getLong("airingAt") * 1000, exactTime = true)
+            } else {
+                val show = get("https://api.themoviedb.org/3/tv/${card.id}?api_key=${BuildConfig.TMDB_KEY}") ?: return@runCatching null
+                val n = show.optJSONObject("next_episode_to_air") ?: return@runCatching null
+                val at = releaseEstimate(n.optString("air_date"), show.optJSONArray("origin_country")?.optString(0).orEmpty()) ?: return@runCatching null
+                AiringEp(card, n.optInt("season_number"), n.optInt("episode_number"), n.optString("name"), at, exactTime = false)
+            }
+        }.getOrNull()
+    }
+
+    /** "S2 E14 in 2d 5h" / "E14 airs today 18:30" ("~" when only the date is known); null once it is out. */
+    fun countdown(ep: AiringEp, now: Long = System.currentTimeMillis(), zone: TimeZone = TimeZone.getDefault()): String? {
+        val d = ep.airAt - now
+        if (d <= 0) return null
+        val label = (if (ep.season > 0) "S${ep.season} " else "") + "E${ep.episode}"
+        fun day(t: Long) = Calendar.getInstance(zone).apply { timeInMillis = t }.let { it.get(Calendar.YEAR) * 1000 + it.get(Calendar.DAY_OF_YEAR) }
+        if (day(ep.airAt) == day(now)) {
+            val c = Calendar.getInstance(zone).apply { timeInMillis = ep.airAt }
+            return "$label airs today %s%02d:%02d".format(if (ep.exactTime) "" else "~", c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE))
+        }
+        val m = d / 60_000
+        val left = when {
+            m >= 1440 -> "${m / 1440}d ${m % 1440 / 60}h"
+            m >= 60 -> "${m / 60}h ${m % 60}m"
+            else -> "${m.coerceAtLeast(1)}m"
+        }
+        return "$label in $left"
+    }
+
     /** Series: next_episode_to_air tells which season is current; read that season's full episode list. */
     private fun tmdb(card: MediaCard, now: Long): List<AiringEp> {
         val key = BuildConfig.TMDB_KEY

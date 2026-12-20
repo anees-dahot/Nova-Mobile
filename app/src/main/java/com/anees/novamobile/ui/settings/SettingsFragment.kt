@@ -157,6 +157,11 @@ class SettingsFragment : Fragment(), TabPage {
         }
         header("Streaming")
         row("Sources", "${com.anees.novamobile.ui.player.StreamExtractor.PROVIDERS.size} active") { showSources() }
+        row("Source Health", "") { showHealth() }
+        val dnsModes = listOf("Auto (DoH when a site is blocked)", "System only", "Always DoH · Cloudflare", "Always DoH · Google", "Always DoH · Quad9", "Always DoH · AdGuard")
+        row("DNS", dnsModes[s.dnsMode.coerceIn(0, 5)].substringBefore(" (")) {
+            pick("DNS", dnsModes, s.dnsMode.coerceIn(0, 5)) { save(s.copy(dnsMode = it)); com.anees.novamobile.data.api.FastDns.applyMode(it) }
+        }
         header("Library")
         row("Clear Watch History", "") {
             ActionSheet.show(requireContext(), "Clear watch history?", listOf(
@@ -206,6 +211,27 @@ class SettingsFragment : Fragment(), TabPage {
             ActionSheet.Item("$health  ${p.name}${if (p.multiAudio) "  · multi-audio" else ""}${if (ms > 0) "  · ${"%.1f".format(ms / 1000f)}s" else ""}")
         } + ActionSheet.Item("Test all sources now") { testSources() }
         ActionSheet.show(ctx, "Sources", items, subtitle = "● working  ◐ unsure  ○ failing   ·   list updates from GitHub")
+    }
+
+    /** Success rate of every source and file host, recent results weighing most; failing ones are tried last, never switched off. */
+    private fun showHealth() {
+        val h = com.anees.novamobile.data.health.SourceHealth
+        val names = h.all()
+        val ago = { t: Long -> if (t <= 0) "" else "  · failed ${(System.currentTimeMillis() - t).let { d -> if (d < 3_600_000) "${d / 60_000 + 1}m" else if (d < 86_400_000) "${d / 3_600_000}h" else "${d / 86_400_000}d" }} ago" }
+        fun row(n: String): ActionSheet.Item {
+            val pct = h.percent(n) ?: return ActionSheet.Item("○  ${n.removePrefix("@")}  · no data")
+            val dot = when { pct >= 75 -> "●"; pct >= 45 -> "◐"; else -> "○" }
+            val ms = h.avgMs(n)
+            return ActionSheet.Item("$dot  ${n.removePrefix("@")}  $pct%${if (ms > 0) "  · ${"%.1f".format(ms / 1000f)}s" else ""}${if (h.demoted(n)) "  · tried last" else ""}${ago(h.lastFail(n))}")
+        }
+        val items = mutableListOf<ActionSheet.Item>()
+        val srcs = names.filter { !it.startsWith("@") }
+        val hosts = names.filter { it.startsWith("@") }
+        items += ActionSheet.Item("Sources", header = true)
+        items += (com.anees.novamobile.ui.player.StreamExtractor.PROVIDERS.map { it.name }.filter { it !in srcs } + srcs).map { row(it) }
+        if (hosts.isNotEmpty()) { items += ActionSheet.Item("File hosts", header = true); items += hosts.map { row(it) } }
+        items += ActionSheet.Item("Reset health") { h.reset(); Toast.makeText(requireContext(), "Source health reset", Toast.LENGTH_SHORT).show() }
+        ActionSheet.show(requireContext(), "Source health", items, subtitle = "● good  ◐ unsure  ○ failing   ·   failing sources are tried last")
     }
 
     private fun testSources() {

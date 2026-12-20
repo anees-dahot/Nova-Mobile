@@ -58,7 +58,7 @@ object HubSources {
 
     suspend fun fourKHdHub(t: StreamExtractor.Target): WebStreamSniffer.Sniffed? {
         val title = t.title?.takeIf { it.isNotBlank() } ?: return null
-        val base = domain("4khdhub", "https://4khdhub.one")
+        val base = domain("4khdhub", "https://4khdhub.lol")
         val search = page("$base/?s=" + java.net.URLEncoder.encode("$title ${t.year ?: ""}".trim(), "UTF-8"), headers, 12_000) ?: return null
         val want = if (t.isMovie) "Movies" else "Series"
         val pageUrl = Jsoup.parse(search, base).select(".movie-card").mapNotNull { c ->
@@ -110,17 +110,28 @@ object HubSources {
      */
     suspend fun hdHub4u(t: StreamExtractor.Target): WebStreamSniffer.Sniffed? {
         val title = t.title?.takeIf { it.isNotBlank() } ?: return null
-        val base = domain("HDHUB4u", "https://new12.hdhub4u.cl")
+        val base = domain("HDHUB4u", "https://new18.hdhub4u.cl")
         val h = headers + mapOf("Cookie" to "xla=s4t", "Referer" to "$base/", "Origin" to base)
         val q = java.net.URLEncoder.encode(if (t.isMovie) title else "$title Season ${t.season}", "UTF-8")
-        val json = page("https://search.pingora.fyi/collections/post/documents/search?q=$q&query_by=post_title,category" +
-            "&query_by_weights=4,2&sort_by=sort_by_date:desc&limit=15&highlight_fields=none&use_cache=true&page=1", h, 10_000) ?: return null
-        val hits = runCatching { JSONObject(json).getJSONArray("hits") }.getOrNull() ?: return null
+        // Typesense search (IMDb id included); Cloudflare sometimes blocks it, then the site's own WordPress search
         data class Hit(val title: String, val url: String, val imdb: String?, val score: Double)
-        val best = (0 until hits.length()).mapNotNull { hits.optJSONObject(it)?.optJSONObject("document") }.mapNotNull { d ->
-            val name = d.optString("post_title"); val url = d.optString("permalink").ifBlank { return@mapNotNull null }
-            val imdb = d.optString("imdb_id").takeIf { it.startsWith("tt") }
-            if (!t.isMovie && !Regex("""(?i)season\s*0?${t.season}\b|\bS0?${t.season}\b""").containsMatchIn(name)) return@mapNotNull null
+        data class Cand(val name: String, val url: String, val imdb: String?)
+        val ts = page("https://search.pingora.fyi/collections/post/documents/search?q=$q&query_by=post_title,category" +
+            "&query_by_weights=4,2&sort_by=sort_by_date:desc&limit=15&highlight_fields=none&use_cache=true&page=1", h, 10_000)
+            ?.let { runCatching { JSONObject(it).getJSONArray("hits") }.getOrNull() }
+            ?.let { hits -> (0 until hits.length()).mapNotNull { hits.optJSONObject(it)?.optJSONObject("document") }.mapNotNull { d ->
+                val url = d.optString("permalink").ifBlank { return@mapNotNull null }
+                Cand(d.optString("post_title"), url, d.optString("imdb_id").takeIf { it.startsWith("tt") }) } }.orEmpty()
+        val cands = ts.ifEmpty {
+            val html = page("$base/?s=" + java.net.URLEncoder.encode(if (t.isMovie) title else "$title Season ${t.season}", "UTF-8"), h, 12_000) ?: return null
+            Jsoup.parse(html, base).select("li.thumb, .recent-movies li, article").mapNotNull { c ->
+                val a = c.selectFirst("a[href]") ?: return@mapNotNull null
+                val name = c.selectFirst("figcaption, .entry-title, h2, h3")?.text()?.ifBlank { null } ?: a.attr("title").ifBlank { a.text() }
+                a.absUrl("href").ifBlank { null }?.let { Cand(name.trim(), it, null) }
+            }.filter { it.name.isNotBlank() }
+        }
+        val best = cands.mapNotNull { (name, url, imdb) ->
+            if (!t.isMovie && !Regex("""(?i)(season\s*0?${t.season}\b|\bS0?${t.season}(?!\d))""").containsMatchIn(name)) return@mapNotNull null
             val y = Regex("""\((\d{4})\)""").find(name)?.groupValues?.get(1)?.toIntOrNull()
             val sc = if (imdb != null && imdb == t.imdbId) 10.0 else matchScore(title, name.substringBefore("(").trim(), y, t.year)
             Hit(name, url, imdb, sc)
@@ -177,7 +188,7 @@ object HubSources {
 
     /** MoviesDrive: IMDb-exact search, every quality (480p→4K, x264 / 10-bit HEVC) with size, via mdrive → HubCloud. */
     suspend fun moviesDrive(t: StreamExtractor.Target): WebStreamSniffer.Sniffed? {
-        val base = domain("moviesdrive", "https://new2.moviesdrive.cyou")
+        val base = domain("moviesdrive", "https://new6.moviesdrive.cyou")
         val h = headers + ("Referer" to "$base/")
         val q = t.imdbId?.takeIf { it.startsWith("tt") } ?: t.title?.takeIf { it.isNotBlank() } ?: return null
         val json = page("$base/search.php?q=" + java.net.URLEncoder.encode(q, "UTF-8"), h, 10_000) ?: return null

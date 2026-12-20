@@ -57,7 +57,7 @@ object HlsInfo {
         val langs = audios.mapNotNull { ReleaseInfo.langCode(it["LANGUAGE"] ?: it["NAME"]).takeIf { c -> c.isNotEmpty() } }.distinct()
 
         val byHeight = vs.filter { it.h > 0 }.groupBy { it.h }.mapValues { (_, l) -> l.maxByOrNull { it.bw }!!.m }
-        val best = vs.maxWithOrNull(compareBy<V> { it.h }.thenBy { it.bw })!!.m
+        val best = (vs.maxWithOrNull(compareBy<V> { it.h }.thenBy { it.bw }) ?: return null).m
         val subs = (subCount + ccCount).takeIf { it > 0 }?.let { if (it == 1) "1 sub" else "$it subs" }
         val meta = best.copy(
             audio = audioFormat, channels = ch?.let { channelLabel(it.first) },

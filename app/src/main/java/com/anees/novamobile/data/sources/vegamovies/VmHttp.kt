@@ -32,10 +32,10 @@ object VmHttp {
 
     const val TAG = "NovaTV"
 
-    const val SEED_VEGA = "https://new1.vegamovies.lease"
-    const val SEED_ROG = "https://rogmovies.one"
-    const val BOOTSTRAP_VEGA = "https://new2.vegamovies.futbol"
-    const val BOOTSTRAP_ROG = "https://new2.rogmovies.click"
+    const val SEED_VEGA = "https://vegamoviez.cv"
+    const val SEED_ROG = "https://rogmovies.boats"
+    const val BOOTSTRAP_VEGA = "https://new1.vegamovies.lease"
+    const val BOOTSTRAP_ROG = "https://rogmovies.one"
     const val LANDING_PROBE = "/?re=vg&t=2"
     const val HEAL_COOLDOWN_MS = 60_000L
 

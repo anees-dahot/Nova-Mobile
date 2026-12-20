@@ -10,6 +10,7 @@ import android.view.animation.OvershootInterpolator
 import android.widget.*
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
@@ -104,6 +105,8 @@ class DetailFragment : Fragment() {
             context?.let { com.anees.novamobile.ui.player.Prefetcher.request(it, card, season, episode) }
         }, 600)
 
+        if (card.type != MediaType.MOVIE) viewLifecycleOwner.lifecycleScope.launch { showNext(view) }
+
         // Enrich with full details (runtime, genres, seasons, episodes)
         viewLifecycleOwner.lifecycleScope.launch(kotlinx.coroutines.CoroutineExceptionHandler { _, e -> android.util.Log.e("NovaTV", "detail load failed", e) }) {
             launch { showRelated(view) }
@@ -136,6 +139,21 @@ class DetailFragment : Fragment() {
                     view.findViewById<View>(R.id.episode_section).visibility = View.VISIBLE
                     showEpisodes(view, (1..count).map { Episode(it, "Episode $it", it, 1) })
                 }
+            }
+        }
+    }
+
+    /** "S2 E14 in 2d 5h" under the title while the show is airing; refreshed every minute while on screen. */
+    private suspend fun showNext(view: View) {
+        val ep = com.anees.novamobile.calendar.AiringCalendar.next(card) ?: return
+        val tv = view.findViewById<TextView>(R.id.detail_next) ?: return
+        viewLifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) {
+                val text = com.anees.novamobile.calendar.AiringCalendar.countdown(ep)
+                tv.text = text ?: ""
+                tv.visibility = if (text != null) View.VISIBLE else View.GONE
+                if (text == null) return@repeatOnLifecycle
+                kotlinx.coroutines.delay(60_000 - System.currentTimeMillis() % 60_000)
             }
         }
     }

@@ -309,7 +309,7 @@ object DownloadStarter {
             val chosen = pickOption((if (p == picked) StreamExtractor.variant(sniffed, pickLang) else null) ?: sniffed, wantH)
             rememberHeaders(chosen)
             // Every subtitle the source offers, cleaned of ads
-            val saved = (withTimeoutOrNull(20_000) { withContext(Dispatchers.IO) {
+            val fromSource = (withTimeoutOrNull(20_000) { withContext(Dispatchers.IO) {
                 val dir = File(NovaDownloads.manager(ctx).let { NovaDownloads.dir }, "subs").apply { mkdirs() }
                 // Language as the source states it, else guessed from the file name
                 val stated = chosen.meta?.subLangs.orEmpty()
@@ -319,16 +319,17 @@ object DownloadStarter {
                     if (SubtitleCleaner.saveTo(ctx, url, RetrofitClient.base, chosen.headers, out)) out.absolutePath to (lang ?: SubtitleCleaner.langOf(url) ?: "") else null
                 }
             } } ?: emptyList<Pair<String, String>>().also { Log.w(TAG, "subtitles took too long; downloading without the rest") })
-            // Source brought no subtitles: OpenSubtitles (English + yours)
-                .ifEmpty {
-                    val dir = File(NovaDownloads.dir, "subs").apply { mkdirs() }
-                    val langs = listOfNotNull(LocalStore.subtitleFor("${item.card.type}:${item.card.id}")?.takeIf { it != "off" }, "en").distinct()
-                    runCatching { com.anees.novamobile.ui.player.OpenSubs.await(target, repo, langs, 15_000) }.getOrDefault(emptyList()).take(3).mapIndexedNotNull { i, sub ->
-                        val out = File(dir, "${id.hashCode()}_os$i.vtt")
-                        withContext(Dispatchers.IO) { SubtitleCleaner.saveTo(ctx, sub.url, RetrofitClient.base, emptyMap(), out) }
-                            .takeIf { it }?.let { out.absolutePath to sub.lang }
-                    }
+            // OpenSubtitles (yours + English) always joins as extra candidates: the aligner keeps whichever fits the audio
+            val online = run {
+                val dir = File(NovaDownloads.dir, "subs").apply { mkdirs() }
+                val langs = listOfNotNull(LocalStore.subtitleFor("${item.card.type}:${item.card.id}")?.takeIf { it != "off" }, "en").distinct()
+                runCatching { com.anees.novamobile.ui.player.OpenSubs.await(target, repo, langs, 30_000) }.getOrDefault(emptyList()).take(3).mapIndexedNotNull { i, sub ->
+                    val out = File(dir, "${id.hashCode()}_os$i.vtt")
+                    withContext(Dispatchers.IO) { SubtitleCleaner.saveTo(ctx, sub.url, RetrofitClient.base, emptyMap(), out) }
+                        .takeIf { it }?.let { out.absolutePath to sub.lang }
                 }
+            }
+            val saved = fromSource + online
             val subs = saved.map { it.first }
             val meta = DownloadMeta(item.card, item.season, item.episode, p.name, subs.firstOrNull(), subtitles = subs,
                 subtitleLangs = saved.map { it.second })
@@ -352,10 +353,12 @@ object DownloadStarter {
         StreamExtractor.cached(p, t)?.let { return it }
         val host = Prefetcher.host
         if (p.resolver == null && (headless || host == null)) return null
+        val t0 = System.currentTimeMillis()
         return withTimeoutOrNull(p.timeoutMs) {
             runCatching { p.resolver?.invoke(t) ?: StreamExtractor.sniffUrl(p, t)?.let { WebStreamSniffer(ctx, host!!).sniff(it, p.timeoutMs) } }
                 .onFailure { if (it is CancellationException) throw it; Log.w(TAG, "${p.name} failed: ${it.message}") }.getOrNull()
-        }?.also { StreamExtractor.remember(p, t, it) }   // whole answer (all dubs) cached before a variant is picked
+        }.also { com.anees.novamobile.data.health.SourceHealth.record(p.name, it != null, System.currentTimeMillis() - t0) }
+            ?.also { StreamExtractor.remember(p, t, it) }   // whole answer (all dubs) cached before a variant is picked
     }
 
     private val FILE_HOSTS = listOf("r2.dev", "r2.cloudflarestorage.com", "video-downloads.googleusercontent.com", "googlevideo.com",
@@ -391,7 +394,11 @@ object DownloadStarter {
      */
     private fun score(s: WebStreamSniffer.Sniffed, langs: List<String>, wanted: String?, h: Int, wantH: Int): Int {
         val fit = when { h <= 0 -> 1200; h <= wantH -> 2000 - (wantH - h); else -> 1000 - (h - wantH) / 2 }
-        return fit + (if (isProgressive(s.url)) 300 else 0) +
+        // A real file extension beats HLS most; file hosts (no extension) only slightly, so fast CDN links win
+        val direct = if (!isProgressive(s.url)) 0 else if (FILE_HOSTS.none { s.url.lowercase().contains(it) }) 300 else 50
+        // A host failing lately counts against the file (health, not a ban)
+        val hostPen = com.anees.novamobile.data.health.SourceHealth.rate(com.anees.novamobile.data.health.SourceHealth.host(s.url))?.let { ((0.7 - it).coerceAtLeast(0.0) * 400).toInt() } ?: 0
+        return fit + direct - hostPen - (if (com.anees.novamobile.data.sources.LinkProbe.isSlow(s.url)) 400 else 0) +
             (if (wanted != null && (langs.contains(wanted) || s.audioLang == wanted)) 3000 else 0) + langs.size * 10
     }
 
@@ -424,7 +431,7 @@ object DownloadStarter {
                         // CAM, wrong cut for your setting, or so short it's probably another title: pushed down
                         val pen = com.anees.novamobile.ui.player.CutRules.penalty(info?.durationSec?.takeIf { it > 0 } ?: v.meta?.durationSec ?: -1,
                             (s0meta(v, chosen)), expectedMin, movie, t.title)
-                        Triple(v, score(chosen, info?.langs.orEmpty(), wanted, h, wantH) + pen, h)
+                        Triple(v, score(chosen, info?.langs.orEmpty(), wanted, h, wantH) + pen + (com.anees.novamobile.data.health.SourceHealth.rank(p.name) * 30).toInt(), h)
                     }
                 }.awaitAll().maxByOrNull { it.second } ?: return@launch
                 if (best.third == wantH && isProgressive(pickOption(best.first, wantH).url) && best.second >= 3000) perfect.complete(Unit)

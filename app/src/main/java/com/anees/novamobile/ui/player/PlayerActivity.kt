@@ -557,10 +557,11 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
                 // Saved without subtitles (source had none, OpenSubtitles was slow): look again now, keep what's found
                 if (subs.isEmpty() && online()) target?.let { addLateSubs(d.request.id, it) }
                 // Not matched to this file's audio yet (downloaded before, or still running): do it now, swap in when done
-                if (!offlinePartial && !com.anees.novamobile.download.SubAligner.done(this@PlayerActivity, d.request.id)) {
+                if (!offlinePartial && com.anees.novamobile.download.SubAligner.due(this@PlayerActivity, d.request.id)) {
                     val id = d.request.id
-                    com.anees.novamobile.download.SubAligner.enqueue(this@PlayerActivity, id) { changed ->
-                        if (changed && !isDestroyed && offlineDlId == id) reloadOfflineSubs()
+                    val self = java.lang.ref.WeakReference(this@PlayerActivity)   // the job outlives the screen: don't hold it
+                    com.anees.novamobile.download.SubAligner.enqueue(applicationContext, id) { changed ->
+                        self.get()?.let { a -> if (changed && !a.isDestroyed && !a.isFinishing && a.offlineDlId == id) a.reloadOfflineSubs() }
                     }
                 }
                 loadExtras()
@@ -597,11 +598,13 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
         val pos = p.currentPosition
         val playing = p.playWhenReady
         subSync.attach(p)
+        subSync.set(savedSubOffset() ?: 0)
         offlineSubFiles.forEach { (sid, label, f) -> subSync.register(sid, label, { f }) }
         p.setMediaItem(updated, pos)
         p.prepare()
         p.playWhenReady = playing
         subSync.set(0)   // the file itself is timed now; a manual shift on top would undo it
+        syncKeys().forEach { LocalStore.setSubOffset(it, 0) }
         val want = select?.let { f -> subs.firstOrNull { it.uri.path == f.absolutePath }?.id }
         if (want == null) applyTrackPrefs(p) else selectTextWhenReady(p, want)
     }
@@ -1069,6 +1072,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
             .build()
         bandwidthMeter = meter
         // Audio sync: a processor in the audio sink shifts the sound against the picture
+        savedAudioDelay()?.let { audioDelayMs = it }   // else the session's last value carries on
         val delay = AudioDelay().also { it.delayMs = audioDelayMs; audioDelay = it }
         val renderers = object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean) =
@@ -1098,6 +1102,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
         textPicked = false
         playerView.player = exo
         subSync.attach(exo)
+        subSync.set(savedSubOffset() ?: 0)
         if (offlineItem != null) offlineSubFiles.forEach { (id, label, f) -> subSync.register(id, label, { f }) }
         else {
             val subHeaders = s.headers + ("User-Agent" to s.userAgent)
@@ -1901,34 +1906,31 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
         else -> "%.1fs earlier".format(ms / 1000f)
     }
 
-    /**
-     * Stepper sheet for subtitle or audio timing: each tap moves it and reopens the sheet,
-     * so you can nudge until words match lips. Playback keeps going underneath.
-     */
+    /** Where manual timing is saved: this download, and this title's season and episode. */
+    private fun syncKeys() = listOfNotNull(offlineDlId?.let { "dl:$it" }, "${key()}:$season:$episode")
+    private fun savedSubOffset() = syncKeys().firstNotNullOfOrNull { LocalStore.subOffset(it) }
+    private fun savedAudioDelay() = syncKeys().firstNotNullOfOrNull { LocalStore.audioDelay(it) }
+
+    /** Timing panel for subtitles or sound: live changes, saved for this episode and this download. */
     private fun syncSheet(subtitles: Boolean) {
         val cur = if (subtitles) subSync.offsetMs else audioDelayMs
-        fun apply(ms: Long) {
-            val v = ms.coerceIn(-10_000, 10_000)
-            if (subtitles) subSync.set(v) else { audioDelayMs = v; audioDelay?.delayMs = v }
+        if (subtitles) subSync.preload()
+        fun apply(ms: Long): Long {
+            val v = ms.coerceIn(if (subtitles) -60_000L else -10_000L, if (subtitles) 60_000L else 10_000L)
+            if (subtitles) { subSync.set(v); syncKeys().forEach { LocalStore.setSubOffset(it, v) } }
+            else { audioDelayMs = v; audioDelay?.delayMs = v; syncKeys().forEach { LocalStore.setAudioDelay(it, v) } }
             hud(if (subtitles) R.drawable.ic_subtitles else R.drawable.ic_volume,
-                "${if (subtitles) "Subtitles" else "Audio"} ${syncLabel(v)}", null)
+                "${if (subtitles) "Subtitles" else "Audio"} ${"%+.2f".format(java.util.Locale.US, v / 1000.0)} s", null)
             scheduleHudHide(1200)
-            syncSheet(subtitles)
+            return v
         }
-        val steps = listOf(-1000L to "−1s", -250L to "−0.25s", -50L to "−0.05s", 50L to "+0.05s", 250L to "+0.25s", 1000L to "+1s")
-        val what = if (subtitles) "Subtitles" else "Sound"
-        val items = mutableListOf<ActionSheet.Item>()
-        items += ActionSheet.Item("Show earlier", header = true)
-        steps.filter { it.first < 0 }.forEach { (d, l) -> items += ActionSheet.Item("$what $l") { apply(cur + d) } }
-        items += ActionSheet.Item("Show later", header = true)
-        steps.filter { it.first > 0 }.forEach { (d, l) -> items += ActionSheet.Item("$what $l") { apply(cur + d) } }
-        if (cur != 0L) items += ActionSheet.Item("Reset to in sync") { apply(0) }
         val note = when {
-            subtitles && subSync.laterOnly() -> "This subtitle is inside the stream: it can only move later."
-            subtitles -> "Words appear before the speech? Tap Later. After it? Tap Earlier. Resets on the next episode."
-            else -> "Voices before lips move? Tap Later. After? Tap Earlier. Kept for this session."
+            subtitles && subSync.laterOnly() -> "This subtitle is inside the stream: it can only move later. Saved for this episode."
+            subtitles -> "Words before the speech: use +. After it: use −. Saved for this episode."
+            else -> "Voices before lips move: use +. After: use −. Saved for this episode."
         }
-        ActionSheet.show(this, "${if (subtitles) "Subtitle" else "Audio"} timing  ·  ${syncLabel(cur)}", items, subtitle = note)
+        SyncPanel.show(this, if (subtitles) "Subtitle timing" else "Audio timing", note, cur, if (subtitles) 60_000 else 10_000,
+            onChange = { apply(it) }, heardNow = if (subtitles) ({ subSync.offsetForNow() }) else null)
     }
 
     private fun qualitySheet() {

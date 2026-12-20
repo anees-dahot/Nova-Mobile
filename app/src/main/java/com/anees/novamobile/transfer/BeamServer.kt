@@ -152,7 +152,7 @@ class BeamServer(private val ctx: Context, private val token: String) {
             var done = 0L
             while (done < n) {
                 val w = fc.transferTo(done, n - done, ch)
-                if (w <= 0) { if (!ch.isOpen) throw java.io.IOException("closed"); continue }
+                if (w <= 0) { if (!ch.isOpen) throw java.io.IOException("closed"); Thread.sleep(5); continue }
                 done += w
                 bytesSent.addAndGet(w)
             }

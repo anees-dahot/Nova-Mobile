@@ -87,6 +87,7 @@ object NovaDownloads {
 
     /** Full size of a direct file via a 1-byte Range request (with the headers downloads send); null if unknown. */
     fun totalLength(uri: Uri): Long? = runCatching {
+        if (!::client.isInitialized || !::upstream.isInitialized) return@runCatching null
         val spec = resolve(DataSpec(StreamExtractor.unwrapProxy(uri)))
         val req = okhttp3.Request.Builder().url(spec.uri.toString()).header("Range", "bytes=0-0")
             .header("User-Agent", LocalStore.downloadUserAgent())
@@ -98,6 +99,7 @@ object NovaDownloads {
     }.onFailure { Log.w(TAG, "length probe: ${it.message}") }.getOrNull()
     /** Whether the server honours byte ranges (206 to "bytes=1-1"); hosts that answer 200 can't be split or resumed. */
     fun supportsRange(uri: Uri): Boolean = runCatching {
+        if (!::client.isInitialized || !::upstream.isInitialized) return@runCatching true
         val spec = resolve(DataSpec(StreamExtractor.unwrapProxy(uri)))
         val req = okhttp3.Request.Builder().url(spec.uri.toString()).header("Range", "bytes=1-1")
             .header("User-Agent", LocalStore.downloadUserAgent())
@@ -437,7 +439,7 @@ object NovaDownloads {
         /** Every 5s: speed → limit. */
         fun tune() {
             val b = NetMeter.bytes.get(); val bps = (b - lastBytes) / 5; lastBytes = b
-            val want = when { bps < 150 * 1024 -> 3; bps < 400 * 1024 -> 6; bps < 1_200 * 1024 -> 12; else -> SEGMENT_THREADS }
+            val want = when { bps < 150 * 1024 -> 8; bps < 400 * 1024 -> 10; bps < 1_200 * 1024 -> 12; else -> SEGMENT_THREADS }
             // Only shrink when traffic is flowing (an idle second means nothing)
             if (active == 0 && want < limit) return
             if (want != limit) { synchronized(lock) { limit = want; lock.notifyAll() }; Log.i(TAG, "segment gate: ${bps / 1024} KB/s → $want at once") }

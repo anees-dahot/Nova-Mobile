@@ -71,6 +71,23 @@ class SubtitleSync(private val overlay: SubtitleView, private val playerSubs: ()
     /** True when the selected subtitle can only move later (it's inside the stream). */
     fun laterOnly(): Boolean = selectedFile() == null && selectedFormat() != null
 
+    /**
+     * "Heard it now": the offset that makes the cue nearest to the current line (by its unshifted start) begin at the
+     * current position. Null when the subtitle's file isn't readable yet (it starts loading) or is inside the stream.
+     */
+    fun offsetForNow(): Long? {
+        val p = player ?: return null
+        val sel = selectedFile() ?: return null
+        if (sel.first != loadedKey) load(sel.first, sel.second)
+        val list = fileCues?.takeIf { it.isNotEmpty() } ?: return null
+        val at = (p.currentPosition - offsetMs) * 1000
+        val cue = list.minByOrNull { kotlin.math.abs(it.startTimeUs - at) } ?: return null
+        return p.currentPosition - cue.startTimeUs / 1000
+    }
+
+    /** Starts reading the selected subtitle's file, so [offsetForNow] has cues even before any offset is set. */
+    fun preload() { selectedFile()?.let { if (it.first != loadedKey) load(it.first, it.second) } }
+
     private fun selectedFormat(): androidx.media3.common.Format? {
         val p = player ?: return null
         if (p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) return null

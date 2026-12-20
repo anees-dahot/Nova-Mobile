@@ -24,17 +24,26 @@ object AniZoneSource {
         val title = t.title?.trim()?.takeIf { it.isNotBlank() } ?: return null
         // AniList episode numbers when the card is an anime; series cards keep TMDB's
         val ep = if (t.isMovie) 1 else t.aniEpisode ?: t.episode
-        val wantSeason = if (t.isMovie || t.aniEpisode != null) 1 else t.season
         val query = title.substringBefore(':').replace(Regex("(?i)season.*"), "").trim().ifBlank { title }
         val cards = search(query).ifEmpty { if (query != title) search(title) else emptyList() }
-        val seasonTag = Regex("""(?i)(season\s*$wantSeason\b|\b$wantSeason(st|nd|rd|th)\s*season|part\s*$wantSeason\b)""")
-        val best = cards.map { (slug, titles) ->
-            val score = titles.maxOfOrNull { maxOf(matchScore(title, it, null, null), matchScore(query, it, null, null)) } ?: 0.0
-            val seasonOk = if (wantSeason <= 1) titles.none { Regex("(?i)season\\s*[2-9]|[2-9](nd|rd|th) season").containsMatchIn(it) }
-                else titles.any { seasonTag.containsMatchIn(it) }
-            Triple(slug, titles, score + if (seasonOk) 0.5 else 0.0)
-        }.filter { it.third >= MIN_MATCH + 0.5 }.maxByOrNull { it.third }
-            ?: run { Log.i(TAG, "anizone: no match for \"$title\" S$wantSeason"); return null }
+        fun pick(wantSeason: Int): Triple<String, List<String>, Double>? {
+            val seasonTag = Regex("""(?i)(season\s*$wantSeason\b|\b$wantSeason(st|nd|rd|th)\s*season|part\s*$wantSeason\b)""")
+            return cards.map { (slug, titles) ->
+                val score = titles.maxOfOrNull { maxOf(matchScore(title, it, null, null), matchScore(query, it, null, null)) } ?: 0.0
+                val seasonOk = if (wantSeason <= 1) titles.none { Regex("(?i)season\\s*[2-9]|[2-9](nd|rd|th) season").containsMatchIn(it) }
+                    else titles.any { seasonTag.containsMatchIn(it) }
+                Triple(slug, titles, score + if (seasonOk) 0.5 else 0.0)
+            }.filter { it.third >= MIN_MATCH + 0.5 }.maxByOrNull { it.third }
+        }
+        // Absolute episode: the full-series entry. Per-season episode: a "Season N" entry if the site has one, else the main one
+        val wantSeason: Int
+        val best: Triple<String, List<String>, Double>
+        val sep = if (!t.isMovie && !t.aniAbsolute && t.aniEpisode != null && t.season > 1) pick(t.season) else null
+        if (sep == null && t.aniSeasonOnly) { Log.i(TAG, "anizone: no S${t.season} entry for \"$title\""); return null }
+        if (sep != null) { wantSeason = t.season; best = sep } else {
+            wantSeason = if (t.isMovie || t.aniEpisode != null) 1 else t.season
+            best = pick(wantSeason) ?: run { Log.i(TAG, "anizone: no match for \"$title\" S$wantSeason"); return null }
+        }
         val html = VmHttp.get("$BASE/anime/${best.first}/$ep", HEADERS, 10_000) ?: return null
         val data = Regex("""vidstackPlayer\(JSON\.parse\('((?:[^'\\]|\\.)*)'\)\)""").find(html)?.groupValues?.get(1)
             ?.let { runCatching { JSONObject(unescape(it)) }.getOrNull() }

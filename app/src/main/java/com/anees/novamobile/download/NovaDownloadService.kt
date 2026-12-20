@@ -50,7 +50,7 @@ class NovaDownloadService : DownloadService(
             .setPriority(NotificationCompat.PRIORITY_LOW)
 
         // Pause / Resume the whole queue; Cancel removes the one in front
-        if (NovaDownloads.storageFull) b.addAction(R.drawable.ic_play, "Resume", service(1, buildResumeDownloadsIntent(this, NovaDownloadService::class.java, true)))
+        if (NovaDownloads.storageFull) b.addAction(R.drawable.ic_play, "Resume", service(1, buildResumeDownloadsIntent(this, NovaDownloadService::class.java, true), foreground = true))
         else b.addAction(R.drawable.ic_pause, "Pause all", service(1, buildPauseDownloadsIntent(this, NovaDownloadService::class.java, false)))
         val first = running.firstOrNull()
         (first ?: downloads.firstOrNull())?.let { DownloadMeta.of(it) }?.let { DownloadNotifier.poster(this, it.card) }?.let { b.setLargeIcon(it) }
@@ -88,6 +88,7 @@ class NovaDownloadService : DownloadService(
         return b.build()
     }
 
-    private fun service(code: Int, i: Intent): PendingIntent =
-        PendingIntent.getService(this, code, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    private fun service(code: Int, i: Intent, foreground: Boolean = false): PendingIntent =
+        if (foreground && android.os.Build.VERSION.SDK_INT >= 26) PendingIntent.getForegroundService(this, code, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        else PendingIntent.getService(this, code, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 }

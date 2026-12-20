@@ -36,6 +36,10 @@ object StreamExtractor {
                       val imdbId: String? = null,
                       /** Anime: episode number within the AniList/MAL entry (season/episode are TVDB's). */
                       val aniEpisode: Int? = null,
+                      /** aniEpisode counts across the whole series (single full-series anime entry), not one season. */
+                      val aniAbsolute: Boolean = false,
+                      /** aniEpisode is within this TMDB season's own anime entry (a later season): never use the S1 entry. */
+                      val aniSeasonOnly: Boolean = false,
                       /** Japanese animation (anime entry or a Japanese-language show): title-search sources must not match live action. */
                       val anime: Boolean = false,
                       /** AniList id of this season's anime entry (Kurage and other AniList-keyed sources). */
@@ -189,9 +193,12 @@ object StreamExtractor {
     /** Providers that worked recently go first; ones that keep failing sink to the end. */
     fun ordered(): List<Provider> {
         // Multi-audio sources first, whatever their score: the stream with the most languages wins
+        // Sources failing repeatedly are demoted (tried last, never switched off); health then speed order the rest
+        val h = com.anees.novamobile.data.health.SourceHealth
         return PROVIDERS.sortedWith(
-            compareByDescending<Provider> { it.multiAudio }
-                .thenByDescending { com.anees.novamobile.data.local.LocalStore.providerScore(it.name) }
+            compareBy<Provider> { h.demoted(it.name) }
+                .thenByDescending { it.multiAudio }
+                .thenByDescending { h.rank(it.name) }
         )
     }
 
@@ -275,15 +282,28 @@ object StreamExtractor {
         val t = resolveTarget0(card, season, episode, repo)?.copy(anime = card.type == MediaType.ANIME || card.lang == "ja") ?: return null
         // A Japanese show opened as a TMDB series (search, Series tab) carries no MAL / AniList id, so anime
         // sources skipped it: look up this season's anime entry (ARM: TMDB id + season → MAL, AniList)
-        if (card.type == MediaType.SERIES && card.lang == "ja" && t.malId == null) armIds(t.tmdbId, t.season)?.let { (mal, al) ->
-            return t.copy(malId = mal, aniListId = al, aniEpisode = t.episode)
+        if (card.type == MediaType.SERIES && card.lang == "ja" && t.malId == null) armIds(t.tmdbId, t.season)?.let { (mal, al, specific) ->
+            if (specific || t.season <= 1) return t.copy(malId = mal, aniListId = al, aniEpisode = t.episode, aniSeasonOnly = specific && t.season > 1)
+            // Single entry for all seasons: episode numbers run on across seasons
+            val abs = absoluteEpisode(t.tmdbId, t.season, t.episode, repo)
+            return t.copy(malId = mal, aniListId = al, aniEpisode = abs, aniAbsolute = true)
         }
         return t
     }
 
-    private val armCache = HashMap<String, Pair<Int?, Int?>?>()
-    /** (MAL id, AniList id) of the anime entry for a TMDB show's season; the only entry when seasons aren't split. */
-    private suspend fun armIds(tmdb: Int, season: Int): Pair<Int?, Int?>? {
+    private val countsCache = HashMap<Int, Map<Int, Int>>()
+    /** Episode number counted across seasons 1..season-1 (TMDB counts); already-absolute numbers stay. */
+    private suspend fun absoluteEpisode(tmdb: Int, season: Int, episode: Int, repo: MediaRepository): Int {
+        val counts = synchronized(countsCache) { countsCache[tmdb] } ?: runCatching {
+            repo.getSeriesDetail(tmdb)?.second?.seasons.orEmpty().filter { it.seasonNumber > 0 }.associate { it.seasonNumber to it.episodeCount }
+        }.getOrNull()?.takeIf { it.isNotEmpty() }?.also { synchronized(countsCache) { countsCache[tmdb] = it } } ?: return episode
+        if (episode > (counts[season] ?: Int.MAX_VALUE)) return episode
+        return (1 until season).sumOf { counts[it] ?: 0 } + episode
+    }
+
+    private val armCache = HashMap<String, Triple<Int?, Int?, Boolean>?>()
+    /** (MAL id, AniList id, entry is this season's) of the anime entry for a TMDB show's season; the only entry when seasons aren't split. */
+    private suspend fun armIds(tmdb: Int, season: Int): Triple<Int?, Int?, Boolean>? {
         val key = "$tmdb:$season"
         synchronized(armCache) { if (armCache.containsKey(key)) return armCache[key] }
         val r = runCatching {
@@ -291,7 +311,7 @@ object StreamExtractor {
             val arr = org.json.JSONArray(body)
             val all = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.filter { it.optString("media", "TV") in setOf("TV", "ONA", "") || it.has("themoviedb-season") }
             val e = all.firstOrNull { it.optInt("themoviedb-season", -1) == season } ?: all.singleOrNull() ?: all.firstOrNull { season == 1 && !it.has("themoviedb-season") }
-            e?.let { it.optInt("myanimelist", 0).takeIf { v -> v > 0 } to it.optInt("anilist", 0).takeIf { v -> v > 0 } }
+            e?.let { Triple(it.optInt("myanimelist", 0).takeIf { v -> v > 0 }, it.optInt("anilist", 0).takeIf { v -> v > 0 }, it.optInt("themoviedb-season", -1) == season) }
         }
         // Cache real answers only ("no entry" included): a failure or cancelled race retries next time
         val e = r.exceptionOrNull()

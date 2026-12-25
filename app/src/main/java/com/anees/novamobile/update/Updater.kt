@@ -32,7 +32,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleCoroutineScope
+import androidx.lifecycle.LifecycleOwner
 import com.anees.novamobile.BuildConfig
 import com.anees.novamobile.R
 import com.anees.novamobile.data.api.RetrofitClient
@@ -142,7 +144,17 @@ object Updater {
     private class Sheet(val act: Activity, val scope: LifecycleCoroutineScope, val rel: Release) {
         companion object { var last: Sheet? = null }
         private val dialog = Dialog(act, android.R.style.Theme_Translucent_NoTitleBar_Fullscreen).apply {
-            setOnDismissListener { job?.cancel(); sheetOpen = false; if (last === this@Sheet) last = null }
+            setOnDismissListener { closed() }
+        }
+
+        /** A destroyed activity drops the dialog without a dismiss callback: close it here, or no sheet shows again. */
+        private val onActivityGone = object : DefaultLifecycleObserver {
+            override fun onDestroy(owner: LifecycleOwner) { closed(); dialog.dismiss() }
+        }
+
+        private fun closed() {
+            job?.cancel(); sheetOpen = false; if (last === this) last = null
+            (act as? LifecycleOwner)?.lifecycle?.removeObserver(onActivityGone)
         }
 
         /** Opened from the "update available" notification: the user already said yes. */
@@ -231,6 +243,7 @@ object Updater {
             dialog.window?.apply { setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)); setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT) }
             sheetOpen = true; last = this
             dialog.show()
+            (act as? LifecycleOwner)?.lifecycle?.addObserver(onActivityGone)
             sheet.translationY = 500f.dp
             sheet.animate().translationY(0f).setDuration((280 * Ui.motion(act)).toLong()).setInterpolator(DecelerateInterpolator(2.2f)).start()
         }

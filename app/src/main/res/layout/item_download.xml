@@ -37,6 +37,6 @@
     </LinearLayout>
 
     <com.anees.novamobile.ui.downloads.ProgressRing android:id="@+id/dl_ring"
-        android:layout_width="40dp" android:layout_height="40dp" android:layout_marginStart="8dp"
-        android:padding="6dp" android:background="?android:attr/selectableItemBackgroundBorderless"/>
+        android:layout_width="48dp" android:layout_height="48dp" android:layout_marginStart="4dp"
+        android:padding="10dp" android:background="?android:attr/selectableItemBackgroundBorderless"/>
 </LinearLayout>

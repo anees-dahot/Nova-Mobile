@@ -18,7 +18,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     private val dir = app.cacheDir
     val homeData = MutableLiveData<HomeData>()
     val genreRows = MutableLiveData<Map<MediaType, List<Pair<String, List<MediaCard>>>>>(emptyMap())
-    val trending = MutableLiveData<List<MediaCard>>(emptyList())
+    /** No value until the answer is in (empty = it failed). */
+    val trending = MutableLiveData<List<MediaCard>>()
     private var started = false
     private val genreLoading = mutableSetOf<MediaType>()
 

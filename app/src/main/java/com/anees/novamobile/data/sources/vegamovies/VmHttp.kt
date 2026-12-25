@@ -98,7 +98,8 @@ object VmHttp {
             if (form != null) rb.post(okhttp3.FormBody.Builder().apply { form.forEach { (k, v) -> add(k, v) } }.build())
             rb.build()
         }.getOrNull() ?: return null
-        val client = clients.getOrPut(timeoutMs) { RetrofitClient.base.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build() }
+        val limit = com.anees.novamobile.data.api.NetPace.scale(timeoutMs)
+        val client = clients.getOrPut(limit) { RetrofitClient.base.newBuilder().callTimeout(limit, TimeUnit.MILLISECONDS).build() }
         return suspendCancellableCoroutine { cont ->
             val call = client.newCall(req)
             call.enqueue(object : Callback {

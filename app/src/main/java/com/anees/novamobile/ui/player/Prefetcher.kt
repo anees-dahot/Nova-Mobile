@@ -44,7 +44,7 @@ object Prefetcher {
             Log.i(TAG, "prefetch ${card.title} via ${p.name}")
             // Child of this launch: an escaping exception would cancel it and crash the app, so catch here
             val d = async {
-                try { WebStreamSniffer(appCtx, h).sniff(key, p.timeoutMs) }
+                try { WebStreamSniffer(appCtx, h).sniff(key, p.budgetMs) }
                 catch (e: CancellationException) { throw e }
                 catch (e: Exception) { Log.w(TAG, "prefetch failed: ${e.message}"); null }
             }

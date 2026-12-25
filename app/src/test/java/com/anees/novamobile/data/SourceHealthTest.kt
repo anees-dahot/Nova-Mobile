@@ -44,8 +44,23 @@ class SourceHealthTest {
         val g = QualityTiers.group(items, { it.second }, { score[it.first]!! })
         assertEquals(listOf(Tier.UHD, Tier.FHD, Tier.SD, Tier.UNKNOWN), g.map { it.first })
         assertEquals(listOf("c", "b"), g[1].second.map { it.first })
-        assertEquals("e", QualityTiers.best(items, { it.second }, { score[it.first]!! })?.first)
         assertEquals(1080, QualityTiers.judgedHeight(listOf(2160, 1080, 720), 1080))
+    }
+
+    @Test fun pickerOrder() {
+        val items = listOf("cam" to 2160, "b" to 1080, "c" to 1080, "mine" to 720, "e" to 2160)
+        val score = mapOf("cam" to 9.0, "b" to 0.2, "c" to 0.9, "mine" to 0.1, "e" to 0.5)
+        fun order(pick: String?, bad: Set<String>) = QualityTiers.arrange(items, { it.second }, { score[it.first]!! },
+            isPick = { it.first == pick }, isBad = { it.first in bad })
+        val o = order("mine", setOf("cam"))
+        assertEquals("mine", o.pick?.first)
+        assertEquals(listOf(Tier.UHD to listOf("e"), Tier.FHD to listOf("c", "b")), o.tiers.map { t -> t.first to t.second.map { it.first } })
+        assertEquals(listOf("cam"), o.bad.map { it.first })
+        assertEquals("c", o.best?.first)
+        // A bad saved pick still shows on top, once, and is never best
+        val p = order("cam", setOf("cam"))
+        assertEquals("cam", p.pick?.first); assertEquals(emptyList<Any>(), p.bad); assertEquals("c", p.best?.first)
+        assertEquals(null, order(null, items.map { it.first }.toSet()).best)
     }
 
     @Test fun countdownText() {

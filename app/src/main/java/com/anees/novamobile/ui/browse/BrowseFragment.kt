@@ -1,5 +1,11 @@
 package com.anees.novamobile.ui.browse
 
+import com.anees.novamobile.ui.home.SkeletonGrid
+import com.anees.novamobile.ui.home.chipBackground
+import com.anees.novamobile.ui.common.Parts
+import android.widget.ScrollView
+import android.widget.FrameLayout
+import android.graphics.drawable.GradientDrawable
 import android.graphics.Typeface
 import android.os.Bundle
 import android.view.Gravity
@@ -41,42 +47,36 @@ class BrowseFragment : Fragment() {
     private lateinit var chips: LinearLayout
     private lateinit var grid: RecyclerView
     private lateinit var status: TextView
+    private lateinit var skeleton: View
+    private lateinit var state: ScrollView
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         val ctx = requireContext()
         arguments?.let { a ->
             filter = filter.copy(
                 type = if (a.getBoolean(ARG_SERIES)) MediaType.SERIES else MediaType.MOVIE,
-                genre = a.getInt(ARG_GENRE, 0).takeIf { it > 0 })
+                genre = a.getInt(ARG_GENRE, 0).takeIf { it > 0 },
+                lang = a.getString(ARG_LANG), sort = a.getString(ARG_SORT) ?: filter.sort)
         }
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF000000.toInt()); isClickable = true
         }
-        root.addView(LinearLayout(ctx).apply {
-            gravity = Gravity.CENTER_VERTICAL; setPadding(12.dp, 12.dp, 16.dp, 4.dp)
-            addView(ImageButton(ctx).apply {
-                setBackgroundResource(R.drawable.circle_glass); setImageResource(R.drawable.ic_back); contentDescription = "Back"
-                setOnClickListener { parentFragmentManager.popBackStack() }
-            }, LinearLayout.LayoutParams(40.dp, 40.dp))
-            addView(TextView(ctx).apply {
-                text = "Browse"; textSize = 22f; setTextColor(Ui.TEXT); typeface = Typeface.DEFAULT_BOLD; setPadding(14.dp, 0, 0, 0)
-            })
-        })
+        root.addView(Parts.header(ctx, "Browse") { parentFragmentManager.popBackStack() })
         chips = LinearLayout(ctx).apply { setPadding(8.dp, 0, 16.dp, 0) }
         root.addView(HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false; clipToPadding = false; addView(chips)
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8.dp })
+        }, LinearLayout.LayoutParams(-1, -2))
 
         status = TextView(ctx).apply {
-            textSize = 14f; setTextColor(Ui.TEXT3); gravity = Gravity.CENTER; setPadding(32.dp, 56.dp, 32.dp, 0); visibility = View.GONE
+            textSize = 14f; setTextColor(Ui.TEXT2); gravity = Gravity.CENTER; minHeight = 48.dp; visibility = View.GONE
         }
         root.addView(status)
 
         var columns = 3
         grid = RecyclerView(ctx).apply {
             columns = posterGrid()
-            itemAnimator = null; clipToPadding = false
-            setPadding(12.dp, 12.dp, 2.dp, 24.dp)
+            itemAnimator = null
+            setPadding(paddingLeft, 4.dp, paddingRight, 24.dp)
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
                     val last = (rv.layoutManager as GridLayoutManager).findLastVisibleItemPosition()
@@ -84,7 +84,9 @@ class BrowseFragment : Fragment() {
                 }
             })
         }
-        root.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f))
+        skeleton = SkeletonGrid(ctx)
+        state = ScrollView(ctx).apply { visibility = View.GONE }
+        root.addView(FrameLayout(ctx).apply { addView(grid); addView(skeleton); addView(state) }, LinearLayout.LayoutParams(-1, 0, 1f))
         renderChips()
         reload()
         return root
@@ -99,11 +101,14 @@ class BrowseFragment : Fragment() {
             chips.addView(TextView(ctx).apply {
                 text = label; textSize = 13f; gravity = Gravity.CENTER
                 setTextColor(if (active) Ui.TEXT else 0xCCFFFFFF.toInt())
-                setBackgroundResource(R.drawable.chip_bg); isSelected = active
-                setPadding(14.dp, 0, 14.dp, 0)
+                // Filters that are on: solid white, like My List
+                val on = active && label != "Movies" && label != "Series"
+                chipBackground(if (on) GradientDrawable().apply { cornerRadius = 16f.dp; setColor(Ui.TEXT) } else ctx.getDrawable(R.drawable.chip_bg)!!, insetDp = 7)
+                if (on) setTextColor(0xFF000000.toInt())
+                isSelected = active
                 Ui.pressable(this)
                 setOnClickListener { Ui.tick(it); onClick() }
-            }, LinearLayout.LayoutParams(-2, 34.dp).apply { marginStart = 8.dp })
+            }, LinearLayout.LayoutParams(-2, 48.dp).apply { marginStart = 8.dp })
         }
         val movies = filter.type == MediaType.MOVIE
         chip("Movies", movies) { if (!movies) apply(BrowseFilter(MediaType.MOVIE, null, filter.year, filter.minRating, filter.lang, filter.sort)) }
@@ -128,7 +133,7 @@ class BrowseFragment : Fragment() {
         chip(SORTS.first { it.second == filter.sort }.first + "  ▾", filter.sort != SORTS[0].second) {
             pick("Sort by", SORTS, filter.sort) { apply(filter.copy(sort = it ?: "popularity.desc")) }
         }
-        if (filter != BrowseFilter(filter.type)) chip("Reset", false) { apply(BrowseFilter(filter.type)) }
+        if (filter != BrowseFilter(filter.type)) chip("Clear", false) { apply(BrowseFilter(filter.type)) }
     }
 
     private fun <T> pick(title: String, options: List<Pair<String, T?>>, current: T?, onPick: (T?) -> Unit) {
@@ -149,10 +154,11 @@ class BrowseFragment : Fragment() {
     private fun reload() {
         loading?.cancel(); loading = null
         cards.clear(); page = 0; ended = false
-        grid.adapter = MediaCardAdapter(cards,
+        grid.adapter = MediaCardAdapter(cards, twoLines = true,
             onLongClick = { _, c -> QuickActions.show(requireContext(), c) },
             onClick = { _, c -> (activity as? MainActivity)?.openDetail(c) })
-        status.text = "Loading…"; status.visibility = View.VISIBLE
+        status.setOnClickListener(null)
+        status.visibility = View.GONE; state.visibility = View.GONE; skeleton.visibility = View.VISIBLE
         loadMore()
     }
 
@@ -163,32 +169,54 @@ class BrowseFragment : Fragment() {
             val next = repo.browse(asked, page + 1)
             if (asked != filter) return@launch
             // Offline / failed request: not the end — keep the page, offer a retry
-            if (next.isEmpty() && context?.getSystemService(android.net.ConnectivityManager::class.java)?.let { cm ->
-                    cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) != true } == true) {
-                status.text = "You're offline · tap to retry"; status.visibility = View.VISIBLE
-                status.setOnClickListener { status.setOnClickListener(null); status.text = "Loading…"; loadMore() }
+            if (next == null) {
+                val offline = context?.getSystemService(android.net.ConnectivityManager::class.java)?.let { cm ->
+                    cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) != true } == true
+                if (cards.isEmpty()) showState(R.drawable.ic_offline, if (offline) "You're offline" else "Couldn't load titles",
+                    "Check your connection, then try again.", "Try again") {
+                    state.visibility = View.GONE; skeleton.visibility = View.VISIBLE; loadMore()
+                } else {
+                    status.text = if (offline) "You're offline · tap to retry" else "Couldn't load more · tap to retry"
+                    status.visibility = View.VISIBLE
+                    status.setOnClickListener { status.setOnClickListener(null); status.text = "Loading…"; loadMore() }
+                }
                 return@launch
             }
+            status.setOnClickListener(null)
             page++
-            // TMDB caps discover at 500 pages; an empty page is the end (or a failed request)
+            // TMDB caps discover at 500 pages; an empty page is the end
             if (next.isEmpty() || page >= 500) ended = true
             val known = cards.mapTo(HashSet()) { it.id }
             val fresh = next.filter { known.add(it.id) }
             val from = cards.size
             cards.addAll(fresh)
             grid.adapter?.notifyItemRangeInserted(from, fresh.size)
-            status.visibility = if (cards.isEmpty()) View.VISIBLE else View.GONE
-            if (cards.isEmpty()) status.text = if (filter == BrowseFilter(filter.type))
-                "Couldn't load titles. Check your connection and try again."
-            else "Nothing matches these filters. Try removing one."
+            status.visibility = View.GONE
+            skeleton.visibility = View.GONE
+            if (cards.isEmpty()) {
+                val plain = filter == BrowseFilter(filter.type)
+                showState(R.drawable.ic_tune, if (plain) "No titles found" else "Nothing matches these filters",
+                    if (plain) "Try again in a moment." else "Try removing one.", if (plain) "Try again" else "Clear filters") {
+                    if (plain) reload() else apply(BrowseFilter(filter.type))
+                }
+            }
         }
+    }
+
+    private fun showState(icon: Int, title: String, text: String, button: String, onClick: () -> Unit) {
+        skeleton.visibility = View.GONE; status.visibility = View.GONE
+        state.removeAllViews()
+        state.addView(Parts.empty(requireContext(), icon, title, text, button, onClick))
+        state.visibility = View.VISIBLE
     }
 
     companion object {
         private const val ARG_SERIES = "series"
         private const val ARG_GENRE = "genre"
-        fun of(type: MediaType = MediaType.MOVIE, genre: Int? = null) = BrowseFragment().apply {
-            arguments = Bundle().apply { putBoolean(ARG_SERIES, type == MediaType.SERIES); putInt(ARG_GENRE, genre ?: 0) }
+        private const val ARG_LANG = "lang"
+        private const val ARG_SORT = "sort"
+        fun of(type: MediaType = MediaType.MOVIE, genre: Int? = null, lang: String? = null, sort: String? = null) = BrowseFragment().apply {
+            arguments = Bundle().apply { putBoolean(ARG_SERIES, type == MediaType.SERIES); putInt(ARG_GENRE, genre ?: 0); putString(ARG_LANG, lang); putString(ARG_SORT, sort) }
         }
 
         private val MOVIE_GENRES: List<Pair<String, Int?>> = listOf("Action" to 28, "Adventure" to 12, "Animation" to 16, "Comedy" to 35,

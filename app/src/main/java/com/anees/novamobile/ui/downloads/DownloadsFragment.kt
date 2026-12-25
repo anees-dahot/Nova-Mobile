@@ -1,5 +1,7 @@
 package com.anees.novamobile.ui.downloads
 
+import com.anees.novamobile.ui.home.chipBackground
+import com.anees.novamobile.ui.home.loadThumb
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Outline
@@ -102,6 +104,22 @@ class DownloadsFragment : Fragment() {
         override fun onDownloadRemoved(m: DownloadManager, d: Download) { main.post { load() } }
     }
 
+    /** Opened as a bottom-bar tab, a detail page can sit on top of it. */
+    private val covered get() = arguments?.getBoolean("tab") == true && parentFragmentManager.backStackEntryCount > 0
+    private val overlayListener = androidx.fragment.app.FragmentManager.OnBackStackChangedListener { syncActive() }
+
+    /** Back ends selection only while this list is the screen you're looking at. */
+    private fun syncBack() { backCb.isEnabled = (editing || picking) && !isHidden && !covered }
+
+    /** The refresh loop runs only while the list is on screen. */
+    private fun syncActive() {
+        syncBack()
+        main.removeCallbacks(tick)
+        if (isResumed && !isHidden && !covered) main.post(tick)
+    }
+
+    override fun onHiddenChanged(hidden: Boolean) { super.onHiddenChanged(hidden); syncActive() }
+
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
         requireActivity().onBackPressedDispatcher.addCallback(this, backCb)
@@ -110,20 +128,18 @@ class DownloadsFragment : Fragment() {
     override fun onCreateView(inflater: LayoutInflater, c: ViewGroup?, s: Bundle?): View {
         val ctx = requireContext()
         val root = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK); isClickable = true }
+        // One line, as tall as the brand bar on Home: back (not on the tab), title, more
         root.addView(LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(4.dp, 8.dp, 4.dp, 0)
-            addView(iconButton(ctx, R.drawable.ic_back, "Back") { parentFragmentManager.popBackStack() }.apply {
-                if (arguments?.getBoolean("tab") == true) visibility = View.INVISIBLE   // bottom-bar tab: nothing to go back to
-            })
-            addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
+            gravity = Gravity.CENTER_VERTICAL
+            val tab = arguments?.getBoolean("tab") == true
+            setPadding(if (tab) 16.dp else 4.dp, 0, 4.dp, 0)
+            if (!tab) addView(iconButton(ctx, R.drawable.ic_back, "Back") { parentFragmentManager.popBackStack() })
+            addView(TextView(ctx).apply {
+                text = "Downloads"; textSize = 32f; setTextColor(Ui.TEXT); maxLines = 1
+                typeface = Typeface.create("sans-serif", Typeface.BOLD); letterSpacing = -0.02f
+            }, LinearLayout.LayoutParams(0, -2, 1f))
             addView(iconButton(ctx, R.drawable.ic_more, "More") { moreMenu() })
-        })
-        root.addView(TextView(ctx).apply {
-            text = "Downloads"; textSize = 32f; setTextColor(Ui.TEXT)
-            typeface = Typeface.create("sans-serif", Typeface.BOLD); letterSpacing = -0.02f
-            setPadding(16.dp, 0, 16.dp, 0)
-        })
+        }, LinearLayout.LayoutParams(-1, 56.dp))
         offline = TextView(ctx).apply {
             text = "You're offline — your downloads still play"
             textSize = 13f; setTextColor(Ui.WARNING); setPadding(16.dp, 4.dp, 16.dp, 0); visibility = View.GONE
@@ -152,17 +168,18 @@ class DownloadsFragment : Fragment() {
         editBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE
             setBackgroundColor(Ui.SURFACE); setPadding(16.dp, 12.dp, 16.dp, 12.dp)
-            doneEditing = TextView(ctx).apply { text = "Done"; textSize = 15f; setTextColor(Ui.ACCENT); setOnClickListener { setEditing(false) } }
+            doneEditing = TextView(ctx).apply { text = "Done"; textSize = 15f; setTextColor(Ui.ACCENT); minHeight = 48.dp; gravity = Gravity.CENTER_VERTICAL; setOnClickListener { setEditing(false) } }
             addView(doneEditing)
             addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
             saveSelected = TextView(ctx).apply {
                 textSize = 15f; setTextColor(Ui.ACCENT); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(0, 0, 20.dp, 0)
+                setPadding(0, 0, 20.dp, 0); minHeight = 48.dp; gravity = Gravity.CENTER
                 setOnClickListener { saveSelection() }
             }
             addView(saveSelected)
             deleteSelected = TextView(ctx).apply {
                 textSize = 15f; setTextColor(Ui.DANGER); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                minHeight = 48.dp; gravity = Gravity.CENTER
                 setOnClickListener { deleteSelection() }
             }
             addView(deleteSelected)
@@ -214,13 +231,13 @@ class DownloadsFragment : Fragment() {
             pickCount = TextView(ctx).apply { textSize = 16f; setTextColor(Ui.TEXT); typeface = Typeface.create("sans-serif", Typeface.BOLD) }
             addView(pickCount, LinearLayout.LayoutParams(0, -2, 1f))
             pickAll = TextView(ctx).apply {
-                textSize = 15f; setTextColor(Ui.ACCENT); setPadding(12.dp, 10.dp, 12.dp, 10.dp)
+                textSize = 15f; setTextColor(Ui.ACCENT); setPadding(12.dp, 0, 12.dp, 0); minHeight = 48.dp; gravity = Gravity.CENTER
                 setOnClickListener { Ui.tick(it); toggleAll() }
             }
             addView(pickAll)
             addView(TextView(ctx).apply {
                 text = "Done"; textSize = 15f; setTextColor(Ui.ACCENT); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(12.dp, 10.dp, 0, 10.dp)
+                setPadding(12.dp, 0, 0, 0); minHeight = 48.dp; minWidth = 48.dp; gravity = Gravity.CENTER
                 setOnClickListener { setPicking(false) }
             })
         })
@@ -253,18 +270,20 @@ class DownloadsFragment : Fragment() {
             setPadding(22.dp, 0, 22.dp, 0)
             setOnClickListener { parentFragmentManager.popBackStack(); (activity as? MainActivity)?.switchTab(0) }
             Ui.pressable(this)
-        }, LinearLayout.LayoutParams(-2, 44.dp).apply { topMargin = 24.dp })
+        }, LinearLayout.LayoutParams(-2, 48.dp).apply { topMargin = 24.dp })
     }
 
     override fun onResume() {
         super.onResume()
         NovaDownloads.manager(requireContext()).addListener(listener)
-        main.post(tick)
+        parentFragmentManager.addOnBackStackChangedListener(overlayListener)
+        syncActive()
     }
 
     override fun onPause() {
         super.onPause()
         NovaDownloads.manager(requireContext()).removeListener(listener)
+        parentFragmentManager.removeOnBackStackChangedListener(overlayListener)
         main.removeCallbacks(tick)
     }
 
@@ -290,12 +309,12 @@ class DownloadsFragment : Fragment() {
             val done = active.sumOf { it.first.bytesDownloaded }
             val pct = if (total > 0) (done * 100 / total).toInt() else 0
             val left = (total - done).coerceAtLeast(0)
-            val anyRunning = active.any { !DownloadUi.paused(it.first) && it.first.state != Download.STATE_FAILED } || pending.isNotEmpty()
+            val anyRunning = active.any { !DownloadUi.paused(it.first) && it.first.state != Download.STATE_FAILED } || pending.any { !it.paused }
             val working = activeCount - attention
             val detail = when {
                 working == 0 -> "Tap to retry or remove"
                 NovaDownloads.storageFull -> "Storage full"
-                !anyRunning && active.isNotEmpty() -> "Paused · $pct%"
+                !anyRunning -> if (active.isNotEmpty()) "Paused · $pct%" else "Paused"
                 speed > 0 -> listOf("$pct%", "${DlStats.size(ctx, speed)}/s", if (left > 0) DlStats.eta(left / speed) else "").filter { it.isNotEmpty() }.joinToString(" · ")
                 pending.isNotEmpty() && active.isEmpty() -> "Finding sources…"
                 !isOnline() -> "Waiting for network · resumes by itself"
@@ -303,7 +322,7 @@ class DownloadsFragment : Fragment() {
             }
             val open = true   // every unfinished download always visible (no collapsed card)
             rows += Row.Summary(open, working, pct, detail, attention, anyRunning,
-                pausable = active.any { it.first.state != Download.STATE_FAILED })
+                pausable = pending.isNotEmpty() || active.any { it.first.state != Download.STATE_FAILED })
             val items: List<Row> = active.sortedBy { if (it.first.state == Download.STATE_FAILED) 0 else 1 }.map { Row.Active(it.first, it.second, false) } +
                 unresolved.map { Row.Pending(it, searching = false, last = false) } +
                 pending.map { Row.Pending(it, searching = true, last = false) }
@@ -392,7 +411,7 @@ class DownloadsFragment : Fragment() {
         picking = on
         picked.clear(); first?.let { picked += it }
         pickBar.visibility = if (on) View.VISIBLE else View.GONE
-        backCb.isEnabled = on || editing
+        syncBack()
         load()
         adapter.notifyItemRangeChanged(0, adapter.itemCount)
         if (on) list.scrollToPosition(0)
@@ -480,8 +499,8 @@ class DownloadsFragment : Fragment() {
     private fun moreMenu() {
         val ctx = requireContext()
         val s = LocalStore.settings()
-        val anyActive = NovaDownloads.all(ctx).any { it.state != Download.STATE_COMPLETED }
-        val running = NovaDownloads.all(ctx).any { it.state != Download.STATE_COMPLETED && it.state != Download.STATE_FAILED && !DownloadUi.paused(it) }
+        val anyActive = NovaDownloads.all(ctx).any { it.state != Download.STATE_COMPLETED } || LocalStore.pendingDownloads().isNotEmpty()
+        val running = anyRunning(ctx)
         val items = mutableListOf<ActionSheet.Item>()
         val failed = NovaDownloads.all(ctx).count { it.state == Download.STATE_FAILED } + LocalStore.unresolved().size
         if (failed > 0) items += ActionSheet.Item("Retry all that failed ($failed)") { DownloadStarter.retryAllFailed(ctx); main.postDelayed({ load() }, 300) }
@@ -499,12 +518,15 @@ class DownloadsFragment : Fragment() {
         ActionSheet.show(ctx, null, items)
     }
 
+    private fun anyRunning(ctx: android.content.Context) = LocalStore.pendingDownloads().any { !it.paused } ||
+        NovaDownloads.all(ctx).any { it.state != Download.STATE_COMPLETED && it.state != Download.STATE_FAILED && !DownloadUi.paused(it) }
+
     private fun togglePauseAll() {
         val ctx = requireContext()
         val all = NovaDownloads.all(ctx)
-        val running = all.any { it.state != Download.STATE_COMPLETED && it.state != Download.STATE_FAILED && !DownloadUi.paused(it) }
-        if (running) DownloadService.sendPauseDownloads(ctx, NovaDownloadService::class.java, false)
+        if (anyRunning(ctx)) NovaDownloads.pauseAll(ctx)
         else {
+            DownloadStarter.pausePending(ctx, false)
             NovaDownloads.clearStorageFull(ctx)
             DownloadService.sendResumeDownloads(ctx, NovaDownloadService::class.java, false)
             all.filter { it.stopReason != Download.STOP_REASON_NONE }.forEach {
@@ -518,7 +540,7 @@ class DownloadsFragment : Fragment() {
         editing = on
         selected.clear()
         editBar.visibility = if (on) View.VISIBLE else View.GONE
-        backCb.isEnabled = on || picking
+        syncBack()
         load()
         adapter.notifyItemRangeChanged(0, adapter.itemCount)
     }
@@ -663,7 +685,7 @@ class DownloadsFragment : Fragment() {
         override fun areContentsTheSame(a: Row, b: Row): Boolean = when {
             a is Row.Summary && b is Row.Summary -> a.open == b.open && a.count == b.count && a.pct == b.pct && a.detail == b.detail && a.attention == b.attention && a.running == b.running && a.pausable == b.pausable
             a is Row.Active && b is Row.Active -> a.d.state == b.d.state && a.bytes == b.bytes && a.speedText == b.speedText && a.d.stopReason == b.d.stopReason && a.last == b.last && a.selected == b.selected
-            a is Row.Pending && b is Row.Pending -> a.searching == b.searching && a.now == b.now && a.last == b.last && a.selected == b.selected
+            a is Row.Pending && b is Row.Pending -> a.searching == b.searching && a.now == b.now && a.item.paused == b.item.paused && a.last == b.last && a.selected == b.selected
             a is Row.Filters && b is Row.Filters -> a.filter == b.filter && a.sort == b.sort && a.counts == b.counts
             a is Row.Folder && b is Row.Folder -> a.done.size == b.done.size && a.active == b.active && a.pct == b.pct && a.watched == b.watched && a.selected == b.selected
             a is Row.Movie && b is Row.Movie -> a.watched == b.watched && a.selected == b.selected
@@ -772,7 +794,7 @@ class DownloadsFragment : Fragment() {
             val ctx = requireContext()
             val m = row.meta
             cardBottom(v, row.last)
-            v.findViewById<ImageView>(R.id.a_poster).load(m?.card?.posterUrl ?: m?.card?.backdropUrl) { crossfade(false) }
+            v.findViewById<ImageView>(R.id.a_poster).loadThumb(m?.card?.posterUrl ?: m?.card?.backdropUrl)
             v.findViewById<TextView>(R.id.a_title).text = m?.let { DownloadUi.name(it) } ?: "Video"
             v.findViewById<TextView>(R.id.a_tags).apply { text = DownloadUi.tags(row.d, m); visibility = if (text.isNullOrEmpty()) View.GONE else View.VISIBLE }
             v.findViewById<ProgressBar>(R.id.a_bar).apply {
@@ -805,12 +827,12 @@ class DownloadsFragment : Fragment() {
             val box = v.findViewById<LinearLayout>(R.id.f_title)
             box.removeAllViews()
             fun chip(text: String, on: Boolean, click: () -> Unit) = box.addView(TextView(ctx).apply {
-                this.text = text; textSize = 13f; setPadding(14.dp, 7.dp, 14.dp, 7.dp)
+                this.text = text; textSize = 13f; gravity = Gravity.CENTER
                 setTextColor(if (on) Color.BLACK else Ui.TEXT)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                background = GradientDrawable().apply { cornerRadius = 16f.dp; setColor(if (on) Color.WHITE else Ui.SURFACE2) }
+                chipBackground(GradientDrawable().apply { cornerRadius = 16f.dp; setColor(if (on) Color.WHITE else Ui.SURFACE2) })
                 setOnClickListener { Ui.tick(it); click(); load() }
-            }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = 8.dp })
+            }, LinearLayout.LayoutParams(-2, 48.dp).apply { marginEnd = 8.dp })
             chip("All  ${row.counts.values.sum()}", row.filter == "All") { dlFilter = "All" }
             listOf("Movies", "Shows", "Anime").forEach { k -> row.counts[k]?.let { n -> chip("$k  $n", row.filter == k) { dlFilter = k } } }
             chip("↕ ${row.sort}", false) { dlSort = when (dlSort) { "Recent" -> "Name"; "Name" -> "Size"; else -> "Recent" } }
@@ -820,16 +842,16 @@ class DownloadsFragment : Fragment() {
             val ctx = requireContext()
             val i = row.item
             cardBottom(v, row.last)
-            v.findViewById<ImageView>(R.id.a_poster).load(i.card.posterUrl ?: i.card.backdropUrl) { crossfade(false) }
+            v.findViewById<ImageView>(R.id.a_poster).loadThumb(i.card.posterUrl ?: i.card.backdropUrl)
             v.findViewById<TextView>(R.id.a_title).text = if (i.card.type == MediaType.MOVIE) i.card.title
                 else "${i.card.title} · ${if (i.card.type == MediaType.ANIME) "Episode ${i.episode}" else "S${i.season} · E${i.episode}"}"
             v.findViewById<TextView>(R.id.a_tags).apply {
                 text = listOfNotNull(i.height?.let { "${it}p" }, i.provider?.substringBefore('#')).joinToString("  ·  ").uppercase()
                 visibility = if (text.isNullOrEmpty()) View.GONE else View.VISIBLE
             }
-            v.findViewById<ProgressBar>(R.id.a_bar).apply { isIndeterminate = row.searching && row.now; if (!isIndeterminate) progress = 0; visibility = View.VISIBLE }
+            v.findViewById<ProgressBar>(R.id.a_bar).apply { isIndeterminate = row.searching && row.now && !row.item.paused; if (!isIndeterminate) progress = 0; visibility = View.VISIBLE }
             v.findViewById<TextView>(R.id.a_sub).apply {
-                text = when { !row.searching -> "No source had it right now · tap to retry"; row.now -> "Finding the best source…"; else -> "In line · finds a source next" }
+                text = when { !row.searching -> "No source had it right now · tap to retry"; row.item.paused -> "Paused"; row.now -> "Finding the best source…"; else -> "In line · finds a source next" }
                 setTextColor(if (row.searching) Ui.TEXT2 else Ui.DANGER)
             }
             val ring = v.findViewById<ProgressRing>(R.id.a_ring)
@@ -859,7 +881,7 @@ class DownloadsFragment : Fragment() {
         }
 
         private fun bindCommon(v: View, poster: String?, title: String, sub: String, key: String, isSelected: Boolean) {
-            v.findViewById<ImageView>(R.id.f_poster).load(poster) { crossfade(false) }
+            v.findViewById<ImageView>(R.id.f_poster).loadThumb(poster)
             v.findViewById<TextView>(R.id.f_title).text = title
             v.findViewById<TextView>(R.id.f_sub).text = sub
             listOf(R.id.f_badge, R.id.f_progress, R.id.f_count).forEach { v.findViewById<View>(it).visibility = View.GONE }

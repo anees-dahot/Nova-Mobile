@@ -1,5 +1,7 @@
 package com.anees.novamobile.ui.downloads
 
+import com.anees.novamobile.ui.home.loadThumb
+import com.anees.novamobile.ui.home.chipBackground
 import android.app.Dialog
 import android.graphics.Color
 import android.graphics.Outline
@@ -48,6 +50,23 @@ class DownloadSheet private constructor(private val act: AppCompatActivity, priv
         fun show(act: AppCompatActivity, items: List<DownloadStarter.Item>, onChange: () -> Unit = {}) {
             if (items.isEmpty()) return
             DownloadSheet(act, items, onChange).open()
+        }
+
+        /** Asking is off: queue in the saved quality and say so. Short on space, the sheet explains. */
+        fun quick(act: AppCompatActivity, items: List<DownloadStarter.Item>, onChange: () -> Unit = {}) {
+            if (items.isEmpty()) return
+            val q = LocalStore.settings().dlQuality
+            val sheet = DownloadSheet(act, items, onChange)
+            if (sheet.estimate(items, q) > sheet.freeBytes()) return startNow(act, items, null, null, null, onChange)
+            (act as? MainActivity)?.ensureNotificationPermission()
+            val added = DownloadStarter.enqueue(act, items.map { it.copy(quality = q) })
+            val label = "${DownloadStarter.heightOf(q)}p"
+            Toast.makeText(act, when {
+                added == 0 -> "Already in Downloads"
+                items.size == 1 -> "Downloading in $label"
+                else -> "Downloading $added episodes in $label"
+            }, Toast.LENGTH_SHORT).show()
+            onChange()
         }
 
         /** A version was picked on the Sources page: start at once (space check + live status), no choosing step. */
@@ -113,7 +132,7 @@ class DownloadSheet private constructor(private val act: AppCompatActivity, priv
     private fun header() = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
         addView(ImageView(ctx).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP; load(first.card.posterUrl ?: first.card.backdropUrl)
+            scaleType = ImageView.ScaleType.CENTER_CROP; loadThumb(first.card.posterUrl ?: first.card.backdropUrl)
             outlineProvider = object : ViewOutlineProvider() { override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, 6f.dp) }
             clipToOutline = true
         }, LinearLayout.LayoutParams(48.dp, 72.dp))
@@ -172,7 +191,7 @@ class DownloadSheet private constructor(private val act: AppCompatActivity, priv
         // Fresh source check for the first picked episode
         probeJob?.cancel(); probes.clear(); sourceQualities.clear(); titleViews.clear(); provider = null; bestBytes = null
         val s = LocalStore.settings()
-        var remember = false
+        var remember = !s.dlAskQuality   // long press with asking off: stays off unless unticked
         if (allItems.size > 1) {
             stepLabel("STEP 2 OF 2  ·  SOURCE & QUALITY")
             body.addView(LinearLayout(ctx).apply {
@@ -194,7 +213,7 @@ class DownloadSheet private constructor(private val act: AppCompatActivity, priv
         selH = DownloadStarter.heightOf(s.dlQuality)
         paintQualities()
 
-        body.addView(switchRow("Remember my choice", "Don't ask next time (change in Settings)", false) { on, _ -> remember = on })
+        body.addView(switchRow("Remember my choice", "Don't ask next time (change in Settings)", remember) { on, _ -> remember = on })
 
         footer.addView(TextView(ctx).apply {
             text = "${DownloadUi.size(ctx, freeBytes())} free on this phone"; textSize = 12f; setTextColor(Ui.TEXT3); gravity = Gravity.CENTER
@@ -262,10 +281,10 @@ class DownloadSheet private constructor(private val act: AppCompatActivity, priv
             paintQualities()
         }
         fun chip(text: String, onTap: () -> Unit) = chips.addView(TextView(ctx).apply {
-            this.text = text; textSize = 13f; setTextColor(Ui.TEXT); setPadding(14.dp, 7.dp, 14.dp, 7.dp)
-            background = GradientDrawable().apply { cornerRadius = 16f.dp; setColor(Ui.SURFACE2); setStroke(1.dp, Ui.HAIRLINE) }
+            this.text = text; textSize = 13f; setTextColor(Ui.TEXT); gravity = Gravity.CENTER
+            chipBackground(GradientDrawable().apply { cornerRadius = 16f.dp; setColor(Ui.SURFACE2); setStroke(1.dp, Ui.HAIRLINE) })
             setOnClickListener { Ui.tick(it); onTap(); sync() }
-        }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = 8.dp })
+        }, LinearLayout.LayoutParams(-2, 48.dp).apply { marginEnd = 8.dp })
         chip("All") { checked.clear(); checked += allItems.map { key(it) }.filter { it !in have } }
         chip("Unwatched") { checked.clear(); checked += allItems.map { key(it) }.filter { it !in have && it !in watched } }
         chip("Hide watched") { checked.removeAll(watched) }
@@ -287,7 +306,7 @@ class DownloadSheet private constructor(private val act: AppCompatActivity, priv
                 setOnCheckedChangeListener { _, on -> if (syncing) return@setOnCheckedChangeListener; if (on) checked += k else checked -= k; sync() }
             }
             boxes[k] = box
-            list.addView(box, LinearLayout.LayoutParams(-1, 44.dp))
+            list.addView(box, LinearLayout.LayoutParams(-1, 48.dp))
         }
         sync()
     }
@@ -630,8 +649,8 @@ class DownloadSheet private constructor(private val act: AppCompatActivity, priv
         addView(ImageView(ctx).apply {
             setImageResource(icon); imageTintList = android.content.res.ColorStateList.valueOf(Ui.TEXT)
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Ui.SURFACE2) }
-            setPadding(11.dp, 11.dp, 11.dp, 11.dp)
-        }, LinearLayout.LayoutParams(44.dp, 44.dp))
+            setPadding(13.dp, 13.dp, 13.dp, 13.dp)
+        }, LinearLayout.LayoutParams(48.dp, 48.dp))
         addView(TextView(ctx).apply { text = t; textSize = 12f; setTextColor(Ui.TEXT2); setPadding(0, 4.dp, 0, 0) })
         setOnClickListener { Ui.tick(it); onClick() }
     }

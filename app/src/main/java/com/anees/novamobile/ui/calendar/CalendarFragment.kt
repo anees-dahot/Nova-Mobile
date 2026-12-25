@@ -1,5 +1,7 @@
 package com.anees.novamobile.ui.calendar
 
+import com.anees.novamobile.ui.home.loadThumb
+import com.anees.novamobile.ui.common.Parts
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Typeface
@@ -33,22 +35,27 @@ class CalendarFragment : Fragment() {
     private lateinit var status: TextView
     private lateinit var alerts: TextView
     private lateinit var list: RecyclerView
+    private lateinit var none: View
     private val time = SimpleDateFormat("h:mm a", Locale.getDefault())
     private val dayFmt = SimpleDateFormat("EEEE, MMM d", Locale.getDefault())
 
     override fun onCreateView(inflater: LayoutInflater, c: ViewGroup?, s: Bundle?): View {
         val ctx = requireContext(); val dp = resources.displayMetrics.density
         val root = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK); isClickable = true }
-        root.addView(ImageButton(ctx).apply {
-            setImageResource(R.drawable.ic_back); background = null
-            setOnClickListener { parentFragmentManager.popBackStack() }
-            // As a bottom-bar tab there's nothing to go back to
-            if (arguments?.getBoolean("tab") == true) visibility = View.INVISIBLE
-        }, LinearLayout.LayoutParams((52 * dp).toInt(), (52 * dp).toInt()).apply { topMargin = (8 * dp).toInt() })
-        root.addView(TextView(ctx).apply {
-            text = "Calendar"; textSize = 32f; setTextColor(Color.WHITE); letterSpacing = -0.02f
-            typeface = Typeface.create("sans-serif", Typeface.BOLD); setPadding((16 * dp).toInt(), 0, 0, 0)
-        })
+        // Same one-line header as Downloads; a tab has nothing to go back to
+        root.addView(LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            val tab = arguments?.getBoolean("tab") == true
+            setPadding(((if (tab) 16 else 4) * dp).toInt(), 0, 0, 0)
+            if (!tab) addView(ImageButton(ctx).apply {
+                setImageResource(R.drawable.ic_back); background = null; contentDescription = "Back"
+                setOnClickListener { parentFragmentManager.popBackStack() }
+            }, LinearLayout.LayoutParams((48 * dp).toInt(), (48 * dp).toInt()))
+            addView(TextView(ctx).apply {
+                text = "Calendar"; textSize = 32f; setTextColor(Color.WHITE); letterSpacing = -0.02f; maxLines = 1
+                typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            })
+        }, LinearLayout.LayoutParams(-1, (56 * dp).toInt()))
         status = TextView(ctx).apply { textSize = 13f; setTextColor(0x99FFFFFF.toInt()); setPadding((16 * dp).toInt(), (2 * dp).toInt(), (16 * dp).toInt(), (8 * dp).toInt()) }
         root.addView(status)
         // Why alerts won't arrive (permission / notifications off) + one-tap fix
@@ -59,13 +66,47 @@ class CalendarFragment : Fragment() {
         root.addView(alerts, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = (8 * dp).toInt() })
         list = RecyclerView(ctx).apply { layoutManager = LinearLayoutManager(ctx); adapter = Adapter(); itemAnimator = null; clipToPadding = false; setPadding(0, 0, 0, (24 * dp).toInt()) }
         root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+        none = android.widget.ScrollView(ctx).apply {
+            visibility = View.GONE
+            addView(Parts.empty(ctx, R.drawable.ic_calendar, "No shows followed yet", "Add a series or anime to My List to see its new episodes here.", "Browse") {
+                (activity as? com.anees.novamobile.MainActivity)?.openBrowse(com.anees.novamobile.data.model.MediaType.SERIES)
+            })
+        }
+        root.addView(none, LinearLayout.LayoutParams(-1, 0, 1f))
         return root
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        parentFragmentManager.addOnBackStackChangedListener(overlayListener)
+        reload()
+        // First visit with shows to follow: ask for notifications right when it matters
+        val prefs = requireContext().getSharedPreferences("calendar_ui", 0)
+        if (!prefs.getBoolean("asked_notif", false) && AiringCalendar.followed().isNotEmpty() &&
+            AiringReceiver.blocker(requireContext()) == AiringReceiver.Blocker.PERMISSION) {
+            prefs.edit().putBoolean("asked_notif", true).apply()
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 41)
+        }
+    }
+
+    private var loadJob: kotlinx.coroutines.Job? = null
+    /** The shows the current list was built from. */
+    private var loadedFor = emptySet<String>()
+    private fun followedKeys() = AiringCalendar.followed().mapTo(HashSet()) { "${it.type}:${it.id}" }
+    private fun reloadIfChanged() { if (view != null && followedKeys() != loadedFor) { updateAlerts(); reload() } }
+
+    private val overlayListener = androidx.fragment.app.FragmentManager.OnBackStackChangedListener {
+        if (!isHidden && parentFragmentManager.backStackEntryCount == 0) reloadIfChanged()
+    }
+
+    override fun onHiddenChanged(hidden: Boolean) { super.onHiddenChanged(hidden); if (!hidden) reloadIfChanged() }
+    override fun onDestroyView() { parentFragmentManager.removeOnBackStackChangedListener(overlayListener); super.onDestroyView() }
+
+    private fun reload() {
+        loadedFor = followedKeys()
         // Show the cached week instantly, then refresh
         show(LocalStore.airingCache(), loading = true)
-        viewLifecycleOwner.lifecycleScope.launch {
+        loadJob?.cancel()
+        loadJob = viewLifecycleOwner.lifecycleScope.launch {
             val eps = runCatching { AiringCalendar.load() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
             if (eps != null) {
                 show(eps, loading = false)
@@ -77,17 +118,11 @@ class CalendarFragment : Fragment() {
             }
             context?.applicationContext?.let { app -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { AiringCalendar.reschedule(app, eps) } } }
         }
-        // First visit with shows to follow: ask for notifications right when it matters
-        val prefs = requireContext().getSharedPreferences("calendar_ui", 0)
-        if (!prefs.getBoolean("asked_notif", false) && AiringCalendar.followed().isNotEmpty() &&
-            AiringReceiver.blocker(requireContext()) == AiringReceiver.Blocker.PERMISSION) {
-            prefs.edit().putBoolean("asked_notif", true).apply()
-            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 41)
-        }
     }
 
     override fun onResume() {
         super.onResume()
+        if (!isHidden) reloadIfChanged()
         updateAlerts()
         list.adapter?.notifyDataSetChanged()      // "Out now" badges flip while you were away
     }
@@ -137,11 +172,14 @@ class CalendarFragment : Fragment() {
     private fun show(eps: List<AiringEp>, loading: Boolean) {
         val followed = AiringCalendar.followed().size
         status.text = when {
-            followed == 0 -> "Add series or anime to My List to see their new episodes here."
+            followed == 0 -> ""
             loading && eps.isEmpty() -> "Loading schedule…"
-            eps.isEmpty() -> "No new episodes in the next two weeks for your $followed shows."
+            eps.isEmpty() -> "No new episodes in the next two weeks for your ${(followed).let { if (it == 1) "show" else "$it shows" }}."
             else -> "${eps.size} episode${if (eps.size == 1) "" else "s"} · from your $followed shows"
         }
+        none.visibility = if (followed == 0) View.VISIBLE else View.GONE
+        list.visibility = if (followed == 0) View.GONE else View.VISIBLE
+        status.visibility = list.visibility
         rows.clear()
         eps.groupBy { dayLabel(it.airAt) }.forEach { (label, items) -> rows += Row.Day(label); items.forEach { rows += Row.Ep(it) } }
         list.adapter?.notifyDataSetChanged()
@@ -198,7 +236,7 @@ class CalendarFragment : Fragment() {
                 is Row.Ep -> {
                     val v = h.itemView; val e = r.e
                     val aired = e.airAt <= System.currentTimeMillis()
-                    v.findViewById<ImageView>(1).load(e.card.posterUrl) { crossfade(false) }
+                    v.findViewById<ImageView>(1).loadThumb(e.card.posterUrl)
                     v.findViewById<TextView>(2).text = e.card.title
                     v.findViewById<TextView>(3).text = "S${e.season} · E${e.episode}" + (e.name.takeIf { it.isNotBlank() && !it.matches(Regex("(?i)episode \\d+")) }?.let { "  ·  $it" } ?: "")
                     v.findViewById<TextView>(4).apply {

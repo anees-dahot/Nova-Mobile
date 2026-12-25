@@ -117,6 +117,7 @@ object DownloadUi {
     /** [alsoPhone]: delete the Movies/Nova copy too (otherwise it stays in the phone's gallery). */
     fun remove(ctx: Context, d: Download, alsoPhone: Boolean = false) {
         if (alsoPhone) com.anees.novamobile.download.PublicExport.removeCopy(ctx, d)
+        com.anees.novamobile.download.DownloadStarter.cancel(d.request.id)
         NovaDownloads.deleteSubtitles(d)
         com.anees.novamobile.download.DownloadNotifier.clear(ctx, d.request.id)
         DownloadService.sendRemoveDownload(ctx, NovaDownloadService::class.java, d.request.id, false)

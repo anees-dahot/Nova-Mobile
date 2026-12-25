@@ -121,7 +121,8 @@ class MediaRepository {
         val sort: String = "popularity.desc"
     )
 
-    suspend fun browse(f: BrowseFilter, page: Int): List<MediaCard> = safe {
+    /** Null = the request failed (not the same as no more titles). */
+    suspend fun browse(f: BrowseFilter, page: Int): List<MediaCard>? = orNull {
         // Rating sorts need a vote floor, or one-vote 10.0 titles fill the page
         val votes = if (f.sort.startsWith("vote_average") || f.minRating != null) 200 else null
         if (f.type == MediaType.MOVIE)
@@ -223,16 +224,19 @@ class MediaRepository {
 
     // ── Search ────────────────────────────────────────────────────────────────
 
-    suspend fun search(query: String): List<MediaCard> = coroutineScope {
-        val tmdbResults = async { safe { tmdb.search(KEY, query).results } }
-        val anime = async { safe { ani.query(AniListQueries.search(query)).data?.Page?.media.anime() } }
+    /** Null = nothing found because a request failed. */
+    suspend fun search(query: String): List<MediaCard>? = coroutineScope {
+        val tmdbResults = async { orNull { tmdb.search(KEY, query).results } }
+        val anime = async { orNull { ani.query(AniListQueries.search(query)).data?.Page?.media.anime() } }
 
-        val fromTmdb = tmdbResults.await()
+        val tmdbFound = tmdbResults.await()
+        val fromTmdb = tmdbFound.orEmpty()
             .filter { (it.mediaType == "movie" || it.mediaType == "tv") && !it.posterPath.isNullOrEmpty() &&
                 SafeFilter.searchOk(it.title ?: it.name, it.originalLanguage, it.voteCount, it.adult) }
             .map { it.toCard() }
         // Keep TMDB relevance order, then anime
-        fromTmdb + anime.await()
+        val animeFound = anime.await()
+        (fromTmdb + animeFound.orEmpty()).takeIf { it.isNotEmpty() || (tmdbFound != null && animeFound != null) }
     }
 
     private fun TmdbSearchResult.toCard() = MediaCard(
@@ -255,6 +259,9 @@ class MediaRepository {
         .map { it.toCard() }
 
     // Not runCatching: a screen that was left must see its cancellation, not an empty list it then shows (or keeps) as "no results"
+    private inline fun <T> orNull(block: () -> List<T>): List<T>? =
+        try { block() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { null }
+
     private inline fun <T> safe(block: () -> List<T>): List<T> =
         try { block() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { emptyList() }
 

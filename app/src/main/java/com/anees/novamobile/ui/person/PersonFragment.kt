@@ -79,8 +79,8 @@ class PersonFragment : Fragment() {
         col.addView(heading)
         val grid = RecyclerView(ctx).apply {
             posterGrid()
-            isNestedScrollingEnabled = false; itemAnimator = null; clipToPadding = false
-            setPadding(12.dp, 8.dp, 2.dp, 8.dp)
+            isNestedScrollingEnabled = false; itemAnimator = null
+            setPadding(paddingLeft, 8.dp, paddingRight, 8.dp)
         }
         col.addView(grid)
         val status = TextView(ctx).apply {
@@ -92,7 +92,7 @@ class PersonFragment : Fragment() {
         root.addView(ImageButton(ctx).apply {
             setBackgroundResource(R.drawable.circle_glass); setImageResource(R.drawable.ic_back); contentDescription = "Back"
             setOnClickListener { parentFragmentManager.popBackStack() }
-        }, FrameLayout.LayoutParams(40.dp, 40.dp).apply { setMargins(12.dp, 12.dp, 12.dp, 12.dp) })
+        }, FrameLayout.LayoutParams(48.dp, 48.dp).apply { setMargins(8.dp, 8.dp, 8.dp, 8.dp) })
 
         viewLifecycleOwner.lifecycleScope.launch {
             val (p, cards) = repo.person(id) ?: run {

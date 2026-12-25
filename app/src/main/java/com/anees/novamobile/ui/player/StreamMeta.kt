@@ -229,7 +229,8 @@ object ReleaseInfo {
 
     /**
      * Whether a release name is about [title] (most of its words present). False = the source matched another
-     * film ("People Just Do Nothing…" for "Jawan"). Null when the name says too little to judge.
+     * film ("People Just Do Nothing…" for "Jawan"). Null when the name says too little to judge: episode links are
+     * often called just "Season 1 [Hindi Dubbed + English] 1080p BluRay x264", with no title in it at all.
      */
     fun mentions(release: String?, title: String?): Boolean? {
         if (release.isNullOrBlank() || title.isNullOrBlank()) return null
@@ -237,8 +238,16 @@ object ReleaseInfo {
         val want = words(title).ifEmpty { return null }
         val have = words(release).toSet()
         if (have.size < 2) return null
-        return want.count { it in have } * 2 >= want.size
+        if (want.count { it in have } * 2 >= want.size) return true
+        return if (have.all { it in NOT_A_TITLE || it.any(Char::isDigit) || LANG_WORDS.containsKey(it) }) null else false
     }
+    /** Words of a release name that describe the file, not the film (those with digits, like "1080p", aside). */
+    private val NOT_A_TITLE = setOf("season", "episode", "episodes", "complete", "series", "pack", "batch", "zip", "all", "dual", "multi", "audio",
+        "dubbed", "dub", "subbed", "sub", "subs", "esub", "esubs", "msubs", "subtitles", "org", "original", "official", "line", "uncut", "unrated", "extended", "bluray", "blu",
+        "ray", "brrip", "bdrip", "dvdrip", "remux", "web", "webrip", "webdl", "hdrip", "hdtv", "hdr", "sdr", "uhd", "fhd", "imax", "dolby", "vision", "atmos",
+        "hevc", "avc", "aac", "ddp", "dts", "flac", "opus", "bit", "mkv", "avi", "download", "link", "links", "file", "direct", "drive", "cloud", "hindi",
+        "english", "urdu", "tamil", "telugu", "malayalam", "kannada", "punjabi", "bengali", "marathi", "japanese", "korean", "chinese", "spanish", "french",
+        "italian", "german", "netflix", "amazon", "prime", "hotstar", "jiocinema", "zee5", "nf", "amzn")
     private val STOP = setOf("the", "and", "for", "with", "from", "part", "movie", "film")
 
     /** Widescreen pictures are short (1920×804 is "1080p", 1280×536 "720p"): the standard class of a height. */

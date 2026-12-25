@@ -15,8 +15,8 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadHelper
 import androidx.media3.exoplayer.offline.DownloadRequest
-import androidx.media3.exoplayer.offline.DownloadService
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import com.anees.novamobile.AppVisible
 import com.anees.novamobile.data.api.RetrofitClient
 import com.anees.novamobile.data.local.LocalStore
 import com.anees.novamobile.data.model.LangTags
@@ -56,7 +56,9 @@ object DownloadStarter {
                     /** Episode name for lists (optional). */
                     val title: String? = null,
                     /** Episode length in minutes (better size estimates than the 45-minute guess). */
-                    val minutes: Int? = null)
+                    val minutes: Int? = null,
+                    /** "Pause all" while it was still waiting for a source: stays put until resumed. */
+                    val paused: Boolean = false)
 
     /** One real quality a source offers: height, size when known, direct file or HLS. */
     data class Quality(val height: Int, val bytes: Long?, val mp4: Boolean, val meta: com.anees.novamobile.ui.player.StreamMeta? = null)
@@ -96,8 +98,8 @@ object DownloadStarter {
             val wait = if (cached != null || p.resolver != null) 0L else pages++ * PROBE_STAGGER_MS
             launch {
                 delay(wait)
-                val r = cached ?: withTimeoutOrNull(p.timeoutMs) {
-                    runCatching { p.resolver?.invoke(t) ?: StreamExtractor.sniffUrl(p, t)?.let { WebStreamSniffer(ctx, host!!).sniff(it, p.timeoutMs) } }.getOrNull()
+                val r = cached ?: withTimeoutOrNull(p.budgetMs) {
+                    runCatching { p.resolver?.invoke(t) ?: StreamExtractor.sniffUrl(p, t)?.let { WebStreamSniffer(ctx, host!!).sniff(it, p.budgetMs) } }.getOrNull()
                 } ?: run { Log.i(TAG, "probe miss ${p.name} ${System.currentTimeMillis() - probeAt}ms"); return@launch }
                 StreamExtractor.remember(p, t, r)
                 // Per-language streams (CastleTV, MovieBox) each get their own row: "CastleTV#hi"
@@ -181,7 +183,10 @@ object DownloadStarter {
         }.distinctBy { pk(it) }
         if (fresh.isEmpty()) return 0
         LocalStore.savePendingDownloads(LocalStore.pendingDownloads() + fresh)
+        fresh.forEach { waitingForApp -= pk(it) }
         resume(app)
+        // Now, while the app is in front: once it's in the background Android won't let this start
+        ResolveService.startIfNeeded(app)
         return fresh.size
     }
 
@@ -202,12 +207,16 @@ object DownloadStarter {
                     launch {
                         delay(lane * 1_500L)   // stagger: hidden pages are heavy
                         while (isActive) {
-                            val next = LocalStore.pendingDownloads().firstOrNull { pk(it) !in inFlight } ?: break
+                            val next = LocalStore.pendingDownloads().firstOrNull { !it.paused && pk(it) !in inFlight && pk(it) !in waitingForApp } ?: break
                             inFlight += pk(next)
-                            val headless = Prefetcher.host == null
+                            // A hidden page in a window that isn't showing is throttled to a crawl and always "misses"
+                            val headless = Prefetcher.host == null || !AppVisible.now
                             val ok = try { runCatching { start(app, next, headless) }.onFailure { if (it is CancellationException) throw it; Log.w(TAG, "start failed: ${it.message}") }.getOrDefault(false) }
                                 finally { inFlight -= pk(next) }
-                            if (!ok && headless) break                           // needs a WebView source: continue when the app opens
+                            // Cancelled while it was looked for: not a failure to note down and retry later
+                            if (LocalStore.pendingDownloads().none { pk(it) == pk(next) }) continue
+                            // Not found without hidden pages: it waits for the app to be open; the others go on
+                            if (!ok && (headless || !AppVisible.now)) { Log.i(TAG, "${pk(next)} waits for the app"); waitingForApp += pk(next); continue }
                             val same = { x: Item -> pk(x) == pk(next) }
                             LocalStore.savePendingDownloads(LocalStore.pendingDownloads().filterNot(same))
                             // No source had it: set aside, shown in Downloads as "No source had it — tap to retry"
@@ -248,6 +257,30 @@ object DownloadStarter {
     }
 
     private const val PARALLEL_RESOLVES = 3   // bulk: a season resolves three at a time (hidden pages stay staggered)
+    /** Not found by plain-HTTP sources while the app was in the background (main thread only). */
+    private val waitingForApp = mutableSetOf<String>()
+
+    /** The app came to the front: items waiting for hidden pages get their turn. */
+    fun appShown(ctx: Context) {
+        if (waitingForApp.isEmpty()) return
+        waitingForApp.clear()
+        resume(ctx)
+        ResolveService.startIfNeeded(ctx.applicationContext)
+    }
+
+    /** "Pause all" / "Resume all" for what has no source yet. */
+    fun pausePending(ctx: Context, on: Boolean) {
+        LocalStore.savePendingDownloads(LocalStore.pendingDownloads().map { it.copy(paused = on) })
+        if (!on) { resume(ctx); ResolveService.startIfNeeded(ctx.applicationContext) }
+    }
+
+    /** Download [id] was deleted: a search for a fresh link for it must not bring it back. */
+    fun cancel(id: String) {
+        val list = LocalStore.pendingDownloads()
+        val rest = list.filterNot { DownloadMeta.id(it.card, it.season, it.episode) == id }
+        if (rest.size != list.size) LocalStore.savePendingDownloads(rest)
+    }
+
     /** Items being resolved right now (main thread only). */
     private val inFlight = mutableSetOf<String>()
     private fun pk(i: Item) = "${i.card.type}:${i.card.id}:${i.season}:${i.episode}"
@@ -265,20 +298,27 @@ object DownloadStarter {
     }
 
     /** Hard caps so "Finding a source…" always ends: whole item, one source's DownloadHelper prepare. */
-    private const val ITEM_CAP_MS = 90_000L
+    private const val ITEM_CAP_MS = 150_000L
     private const val PREPARE_CAP_MS = 20_000L
     /** After the first usable answer, wait this long for a better one (MP4 / more dubs), then go. */
     private const val RACE_GRACE_MS = 8_000L
-    private const val RACE_CAP_MS = 35_000L
+    private const val RACE_CAP_MS = 42_000L
 
     private suspend fun start(ctx: Context, item: Item, headless: Boolean): Boolean =
-        withTimeoutOrNull(ITEM_CAP_MS) { startInner(ctx, item, headless) }
+        withTimeoutOrNull(com.anees.novamobile.data.api.NetPace.scale(ITEM_CAP_MS)) { startInner(ctx, item, headless) }
             ?: false.also { Log.w(TAG, "gave up on ${item.card.title} S${item.season}E${item.episode} after ${ITEM_CAP_MS / 1000}s") }
 
     private suspend fun startInner(ctx: Context, item: Item, headless: Boolean): Boolean {
         val id = DownloadMeta.id(item.card, item.season, item.episode)
         val target = StreamExtractor.resolveTarget(item.card, item.season, item.episode, repo) ?: return false
+        // Looked up alongside the sources, so it costs no extra waiting later
+        val subLangs = listOfNotNull(LocalStore.subtitleFor("${item.card.type}:${item.card.id}")?.takeIf { it != "off" }, "en").distinct()
+        runCatching { com.anees.novamobile.ui.player.OpenSubs.prefetch(target, repo, subLangs) }
         val sources = StreamExtractor.ordered().filter { it.name != item.skipProvider }
+        // Here because the link died: found links are remembered for 2 hours, and would hand out the same dead one
+        if (item.refreshOf != null) listOfNotNull(item.provider, item.skipProvider).map { StreamExtractor.splitPick(it).first }
+            .forEach { n -> StreamExtractor.PROVIDERS.firstOrNull { it.name == n }?.let { StreamExtractor.forget(it, target) } }
+        val fromCache = sources.filter { StreamExtractor.cached(it, target) != null }.toSet()
         // Your pick from the sheet first (with a timeout); else every source races and the best answer wins
         // No pick in the sheet: the source (and dub) that served this show's last episode, so a season stays one source and one quality
         val showKey = "${item.card.type}:${item.card.id}"
@@ -295,19 +335,43 @@ object DownloadStarter {
         if (candidates.isEmpty()) candidates += race(ctx, sources, target, headless, wantH, expectedMin, movie)
         var raced = picked == null
         val queue = ArrayDeque(candidates)
+        val tried = mutableSetOf<StreamExtractor.Provider>()
+        var again = false
+        val expired = ArrayDeque<StreamExtractor.Provider>()   // sources whose remembered link was dead: worth a fresh one
         while (true) {
             if (queue.isEmpty()) {
+                val old = expired.removeFirstOrNull()
+                if (old != null) { ask(ctx, old, target, headless)?.let { queue += old to it }; continue }
                 // The source you picked didn't work out: let every other source race instead of giving up
-                if (raced) break
+                if (raced) {
+                    // The race ends a few seconds after its first answer. When those answers turn out dead, the slower
+                    // sources never got their chance: ask them once more before giving up
+                    if (again || tried.isEmpty()) break
+                    again = true
+                    queue += race(ctx, sources.filter { it !in tried }, target, headless, wantH, expectedMin, movie)
+                    continue
+                }
                 raced = true
                 queue += race(ctx, sources.filter { it != picked }, target, headless, wantH, expectedMin, movie)
                 continue
             }
             val (p, sniffed) = queue.removeFirst()
+            val wasCached = tried.add(p) && p in fromCache
             // A language variant picked in the sheet ("CastleTV#hi"), else the stream itself
             // ...then the file at the quality you picked (MovieBox/NetMirror list one MP4 per quality)
             val chosen = pickOption((if (p == picked) StreamExtractor.variant(sniffed, pickLang) else null) ?: sniffed, wantH)
             rememberHeaders(chosen)
+            // A dead file link queued as is sat at 0 B: check it (twice when it's the last answer: slow isn't dead) and use the next source instead
+            if (!linkWorks(chosen, tries = if (queue.isEmpty()) 2 else 1)) {
+                Log.i(TAG, "${p.name}: dead link")
+                StreamExtractor.forget(p, target)
+                // An old link may just have expired: the same source gets one chance to give a new one
+                // (after the answers already waiting, unless you picked this source yourself)
+                if (wasCached) {
+                    if (p == picked && item.provider != null) ask(ctx, p, target, headless)?.let { queue.addFirst(p to it) } else expired += p
+                }
+                continue
+            }
             // Every subtitle the source offers, cleaned of ads
             val fromSource = (withTimeoutOrNull(20_000) { withContext(Dispatchers.IO) {
                 val dir = File(NovaDownloads.manager(ctx).let { NovaDownloads.dir }, "subs").apply { mkdirs() }
@@ -320,15 +384,15 @@ object DownloadStarter {
                 }
             } } ?: emptyList<Pair<String, String>>().also { Log.w(TAG, "subtitles took too long; downloading without the rest") })
             // OpenSubtitles (yours + English) always joins as extra candidates: the aligner keeps whichever fits the audio
-            val online = run {
+            // (what isn't here in time is left to the aligner, which looks again when the download is done)
+            val online = withTimeoutOrNull(ONLINE_SUBS_CAP_MS) {
                 val dir = File(NovaDownloads.dir, "subs").apply { mkdirs() }
-                val langs = listOfNotNull(LocalStore.subtitleFor("${item.card.type}:${item.card.id}")?.takeIf { it != "off" }, "en").distinct()
-                runCatching { com.anees.novamobile.ui.player.OpenSubs.await(target, repo, langs, 30_000) }.getOrDefault(emptyList()).take(3).mapIndexedNotNull { i, sub ->
+                runCatching { com.anees.novamobile.ui.player.OpenSubs.await(target, repo, subLangs, 6_000) }.getOrDefault(emptyList()).take(3).mapIndexedNotNull { i, sub ->
                     val out = File(dir, "${id.hashCode()}_os$i.vtt")
                     withContext(Dispatchers.IO) { SubtitleCleaner.saveTo(ctx, sub.url, RetrofitClient.base, emptyMap(), out) }
                         .takeIf { it }?.let { out.absolutePath to sub.lang }
                 }
-            }
+            }.orEmpty()
             val saved = fromSource + online
             val subs = saved.map { it.first }
             val meta = DownloadMeta(item.card, item.season, item.episode, p.name, subs.firstOrNull(), subtitles = subs,
@@ -340,12 +404,30 @@ object DownloadStarter {
             // Cancelled while we were searching: don't bring it back
             if (LocalStore.pendingDownloads().none { pk(it) == pk(item) }) { Log.i(TAG, "$id cancelled during search"); return true }
             NovaDownloads.registerKey(request)
-            DownloadService.sendAddDownload(ctx, NovaDownloadService::class.java, request, false)
+            // Paused while a fresh link was looked for: stays paused
+            var stop = if (NovaDownloads.get(ctx, id)?.stopReason == NovaDownloads.USER_STOP) NovaDownloads.USER_STOP else Download.STOP_REASON_NONE
+            NovaDownloads.makeRoom(ctx, request)
+            val now = LocalStore.pendingDownloads().firstOrNull { pk(it) == pk(item) } ?: return true
+            if (now.paused) stop = NovaDownloads.USER_STOP
+            NovaDownloads.add(ctx, request, stop)
             lastGood[showKey] = p.name to StreamExtractor.variantKey(chosen)
             Log.i(TAG, "queued $id via ${p.name} (${if (isProgressive(chosen.url)) "MP4" else "HLS"}, want ${wantH}p)")
             return true
         }
         return false
+    }
+
+    private const val ONLINE_SUBS_CAP_MS = 10_000L
+
+    private suspend fun linkWorks(s: WebStreamSniffer.Sniffed, tries: Int): Boolean {
+        val headers = (if (s.userAgent.isNotBlank()) mapOf("User-Agent" to s.userAgent) else emptyMap()) + s.headers
+        val url = StreamExtractor.unwrapProxy(Uri.parse(s.url)).toString()
+        val probe = com.anees.novamobile.data.sources.LinkProbe
+        return when {
+            isProgressive(s.url) -> (1..tries).any { probe.alive(url, headers) }
+            url.contains("m3u8", true) -> (1..tries).any { probe.playlistWorks(url, headers) }
+            else -> true
+        }
     }
 
     /** One source, with its timeout; null when it can't run now (WebView source with the app closed). */
@@ -354,8 +436,8 @@ object DownloadStarter {
         val host = Prefetcher.host
         if (p.resolver == null && (headless || host == null)) return null
         val t0 = System.currentTimeMillis()
-        return withTimeoutOrNull(p.timeoutMs) {
-            runCatching { p.resolver?.invoke(t) ?: StreamExtractor.sniffUrl(p, t)?.let { WebStreamSniffer(ctx, host!!).sniff(it, p.timeoutMs) } }
+        return withTimeoutOrNull(p.budgetMs) {
+            runCatching { p.resolver?.invoke(t) ?: StreamExtractor.sniffUrl(p, t)?.let { WebStreamSniffer(ctx, host!!).sniff(it, p.budgetMs) } }
                 .onFailure { if (it is CancellationException) throw it; Log.w(TAG, "${p.name} failed: ${it.message}") }.getOrNull()
         }.also { com.anees.novamobile.data.health.SourceHealth.record(p.name, it != null, System.currentTimeMillis() - t0) }
             ?.also { StreamExtractor.remember(p, t, it) }   // whole answer (all dubs) cached before a variant is picked
@@ -442,14 +524,14 @@ object DownloadStarter {
         launch { jobs.joinAll(); results.close() }
         val got = mutableListOf<Triple<StreamExtractor.Provider, WebStreamSniffer.Sniffed, Int>>()
         val startAt = System.currentTimeMillis()
-        var deadline = startAt + RACE_CAP_MS
+        var deadline = startAt + com.anees.novamobile.data.api.NetPace.scale(RACE_CAP_MS)
         while (true) {
             val left = deadline - System.currentTimeMillis()
             if (left <= 0) break
             val r = withTimeoutOrNull(left) { results.receiveCatching() } ?: break
             val v = r.getOrNull() ?: break
             got += v
-            if (got.size == 1) deadline = minOf(deadline, System.currentTimeMillis() + RACE_GRACE_MS)
+            if (got.size == 1) deadline = minOf(deadline, System.currentTimeMillis() + com.anees.novamobile.data.api.NetPace.scale(RACE_GRACE_MS))
             if (perfect.isCompleted) break
         }
         coroutineContext.cancelChildren()

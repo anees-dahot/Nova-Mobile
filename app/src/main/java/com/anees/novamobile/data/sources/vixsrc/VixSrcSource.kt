@@ -30,7 +30,7 @@ object VixSrcSource {
         val fhd = page.contains("canPlayFHD = true")
         val master = url + (if (url.contains("?")) "&" else "?") + "token=$token&expires=$expires" + (if (fhd) "&h=1" else "") + "&lang=en"
         Log.i(TAG, "vixsrc: ${master.take(80)}")
-        return WebStreamSniffer.Sniffed(master, mapOf("Referer" to "$BASE/", "Origin" to BASE), UA, emptyList(),
+        return WebStreamSniffer.Sniffed(com.anees.novamobile.data.sources.LinkProbe.playlistUrl(master), mapOf("Referer" to "$BASE/", "Origin" to BASE), UA, emptyList(),
             meta = StreamMeta(server = null))
     }
 }

@@ -52,8 +52,19 @@ object Sync {
 
     private fun push(p: Pending) {
         if (services.none { it.loggedIn() }) return
-        scope.launch { if (!send(p)) synchronized(queueLock) { LocalStore.saveSyncQueue((LocalStore.syncQueue() + p).takeLast(300)) } }
+        scope.launch {
+            // An older change of the same title still waiting (added offline, now removed) would undo this one later
+            synchronized(queueLock) {
+                val q = LocalStore.syncQueue()
+                val rest = q.filterNot { sameSubject(it, p) }
+                if (rest.size != q.size) LocalStore.saveSyncQueue(rest)
+            }
+            if (!send(p)) synchronized(queueLock) { LocalStore.saveSyncQueue((LocalStore.syncQueue() + p).takeLast(300)) }
+        }
     }
+
+    internal fun sameSubject(a: Pending, b: Pending) = a.kind == b.kind && a.card.type == b.card.type && a.card.id == b.card.id &&
+        a.season == b.season && a.episode == b.episode
 
     // Every account gets the update even when an earlier one fails (AniList down must not hold back MAL)
     private suspend fun send(p: Pending): Boolean = services.filter { it.loggedIn() && handles(it, p.card) }.map { s ->
@@ -65,7 +76,8 @@ object Sync {
 
     /** App start / "Sync now": retry the queue, then import from every connected account. */
     fun syncNow(ctx: Context, done: (() -> Unit)? = null) = scope.launch {
-        val sent = LocalStore.syncQueue().filter { send(it) }
+        // (still queued when its turn comes: a newer change may have replaced it)
+        val sent = LocalStore.syncQueue().filter { it in LocalStore.syncQueue() && send(it) }
         // Take out only what went through: a push that failed while this ran has queued itself meanwhile, and
         // writing back the list read at the start dropped it
         if (sent.isNotEmpty()) synchronized(queueLock) { LocalStore.saveSyncQueue(LocalStore.syncQueue().toMutableList().apply { sent.forEach { remove(it) } }) }

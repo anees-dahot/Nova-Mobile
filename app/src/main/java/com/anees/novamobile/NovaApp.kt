@@ -13,6 +13,10 @@ class NovaApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         LocalStore.init(this)
+        registerActivityLifecycleCallbacks(AppVisible)
+        // Back in front: downloads that needed a hidden page can be looked up again
+        @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+        AppVisible.onShown = { com.anees.novamobile.download.DownloadStarter.appShown(this) }
         com.anees.novamobile.data.sources.anime.FillerInfo.init(this)
         com.anees.novamobile.notify.NotifyChannels.create(this)
         // Latest source list from GitHub: dead sources get replaced without reinstalling the app

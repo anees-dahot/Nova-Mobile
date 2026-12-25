@@ -56,10 +56,11 @@ data class DownloadMeta(
         private val GSON = Gson()
         /** Parsed metas by id + data hash: download lists re-read every item each second. */
         private val parsed = android.util.LruCache<String, DownloadMeta>(256)
+        fun of(data: ByteArray): DownloadMeta? = runCatching { GSON.fromJson(String(data), DownloadMeta::class.java) }.getOrNull()
         fun of(d: Download): DownloadMeta? {
             val k = d.request.id + "#" + d.request.data.contentHashCode()
             parsed.get(k)?.let { return it }
-            return runCatching { GSON.fromJson(String(d.request.data), DownloadMeta::class.java) }.getOrNull()?.also { parsed.put(k, it) }
+            return of(d.request.data)?.also { parsed.put(k, it) }
         }
         fun id(card: MediaCard, season: Int, episode: Int) = "${card.type}:${card.id}:$season:$episode"
     }
@@ -197,7 +198,9 @@ object NovaDownloads {
         // Media3's manager starts paused until its service runs: after an app restart queued downloads sat
         // at "Waiting…" forever. Wake the service when there's unfinished work; at least resume in-process.
         main.postDelayed({
-            val pending = all(app).any { it.state == Download.STATE_QUEUED || it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_RESTARTING }
+            // The app died in the second between a stall restart's stop and go: nothing else would ever resume these
+            all(app).filter { it.stopReason == STALL_STOP }.forEach { dm.setStopReason(it.request.id, Download.STOP_REASON_NONE) }
+            val pending = all(app).any { it.stopReason == STALL_STOP || it.state == Download.STATE_QUEUED || it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_RESTARTING }
             if (pending && !storageFull) {
                 runCatching { androidx.media3.exoplayer.offline.DownloadService.start(app, NovaDownloadService::class.java) }
                     .onFailure { Log.w(TAG, "service start: ${it.message}") }
@@ -215,7 +218,7 @@ object NovaDownloads {
                         androidx.media3.datasource.cache.ContentMetadataMutations.setContentLength(it, d.contentLength) })
             }
         } } }
-        watchStalls(dm)
+        watchStalls(app, dm)
         watchNetwork(app, dm)
         main.postDelayed(object : Runnable { override fun run() { Gate.tune(); main.postDelayed(this, 5_000) } }, 5_000)
         return dm
@@ -271,6 +274,9 @@ object NovaDownloads {
         override fun onIdle(dm: DownloadManager) { Locks.update(ctx, false) }
         // Resumed from anywhere (notification button included): the storage-full state and its notice go too
         override fun onDownloadsPausedChanged(dm: DownloadManager, paused: Boolean) {
+            // "Pause all": Media3 forgets it as soon as its service starts again (next episode found, app restart).
+            // Pausing each download instead lasts until you resume it
+            if (paused && !storageFull) main.post { pauseAll(ctx); dm.resumeDownloads() }
             if (!paused && storageFull) { storageFull = false
                 runCatching { androidx.core.app.NotificationManagerCompat.from(ctx).cancel(4001) } }
         }
@@ -298,7 +304,11 @@ object NovaDownloads {
             // Count failures in a row without progress: a big file on a flaky line that keeps moving must never hit the cap
             val grew = d.bytesDownloaded > (lastFailBytes[id] ?: -1L) + 1024 * 1024
             lastFailBytes[id] = d.bytesDownloaded
-            val n = if (grew && LocalStore.dlAttempts(id) > 0) 1 else LocalStore.dlAttempts(id) + 1
+            val network = isNetwork(e)
+            val offline = network && !online(ctx)
+            if (grew) patience.reset(id)
+            // Failures while the phone itself is offline say nothing about the link: they don't count
+            val n = when { offline -> LocalStore.dlAttempts(id).coerceAtLeast(1); grew && LocalStore.dlAttempts(id) > 0 -> 1; else -> LocalStore.dlAttempts(id) + 1 }
             LocalStore.setDlAttempts(id, n)
             val code = generateSequence(e as Throwable?) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
             val msg = generateSequence(e as Throwable?) { it.cause }.mapNotNull { it.message }.joinToString(" ")
@@ -311,26 +321,29 @@ object NovaDownloads {
                 }
                 // Refused by every fresh link and source so far (expired, blocked, fake file): stop and say so, rather
                 // than search for sources again and again in the background. Retry starts the count over.
-                n > MAX_LINK_ATTEMPTS && !isNetwork(e) ->
+                n > MAX_LINK_ATTEMPTS && !offline ->
                     DownloadMeta.of(d)?.let { DownloadNotifier.failed(ctx, id, DownloadNotifier.name(it), "The stream stopped working. Retry finds a fresh link.") }
                 // Fake success (an HTML error page instead of the video): a fresh link, from another source after 2 tries
                 msg.contains(NOT_VIDEO) -> DownloadStarter.refresh(ctx, d, nextSource = n >= 2)
                 // Busy server (rate limit / overload): wait like network trouble, then a fresh link if it keeps up
                 code == 429 || (code != null && code in 500..599) -> {
                     if (n >= 6) DownloadStarter.refresh(ctx, d, nextSource = true)
-                    else main.postDelayed({ retryIfStillFailed(dm, id) }, (5_000L shl (n - 1).coerceAtMost(4)).coerceAtMost(60_000L))
+                    else retryLater(dm, id, (5_000L shl (n - 1).coerceAtMost(4)).coerceAtMost(60_000L))
                 }
                 code in setOf(403, 404, 410) -> {
                     // The link expired: get a fresh one (next source after 2 failures); saved data is kept
                     DownloadStarter.refresh(ctx, d, nextSource = n > 2)
                 }
-                isNetwork(e) -> {
-                    // Never give up on network trouble: short waits, and at once when the network comes back
+                // The phone is online, yet this link gave nothing several times over: it's the host that is dead
+                network && !grew && patience.nothing(id, !offline) != LinkPatience.Next.RECONNECT ->
+                    DownloadStarter.refresh(ctx, d, nextSource = true)
+                network -> {
+                    // Never give up on real network trouble: short waits, and at once when the network comes back
                     waitingForNetwork += id
                     val wait = when (n) { 1 -> 5_000L; 2 -> 15_000L; 3 -> 30_000L; else -> 60_000L }
-                    main.postDelayed({ retryIfStillFailed(dm, id) }, wait)
+                    retryLater(dm, id, wait)
                 }
-                n < 3 -> main.postDelayed({ retryIfStillFailed(dm, id) }, 10_000L)
+                n < 3 -> retryLater(dm, id, 10_000L)
                 // Still broken after 3 tries (bad segment, parser error): a fresh link from another source before giving up
                 n < 5 -> DownloadStarter.refresh(ctx, d, nextSource = true)
                 else -> DownloadMeta.of(d)?.let { DownloadNotifier.failed(ctx, id, DownloadNotifier.name(it), "The stream stopped working. Retry finds a fresh link.") }
@@ -338,6 +351,11 @@ object NovaDownloads {
         }
 
         private val MAX_LINK_ATTEMPTS = 12
+
+        private fun retryLater(dm: DownloadManager, id: String, ms: Long) {
+            retrying += id   // keeps ResolveService (and so the process) up until then
+            main.postDelayed({ retrying -= id; retryIfStillFailed(dm, id) }, ms)
+        }
 
         /** Deleted (or already retried) while waiting: leave it alone. */
         private fun retryIfStillFailed(dm: DownloadManager, id: String) {
@@ -487,7 +505,7 @@ object NovaDownloads {
     private val lastBytes = mutableMapOf<String, Pair<Long, Long>>()   // id → (bytes, since)
 
     /** A download showing "downloading" with no new bytes for [STALL_MS] is restarted (saved data is reused). */
-    private fun watchStalls(dm: DownloadManager) {
+    private fun watchStalls(ctx: Context, dm: DownloadManager) {
         main.postDelayed(object : Runnable {
             override fun run() {
                 val now = System.currentTimeMillis()
@@ -496,19 +514,96 @@ object NovaDownloads {
                 for (d in live) {
                     val id = d.request.id
                     val prev = lastBytes[id]
-                    if (prev == null || d.bytesDownloaded > prev.first) lastBytes[id] = d.bytesDownloaded to now
-                    else if (now - prev.second > STALL_MS) {
-                        Log.w(TAG, "$id stalled at ${d.bytesDownloaded} bytes, reconnecting")
+                    if (prev == null || d.bytesDownloaded > prev.first) {
+                        if (prev != null) patience.reset(id)
                         lastBytes[id] = d.bytesDownloaded to now
-                        dm.setStopReason(id, STALL_STOP)
-                        main.postDelayed({ dm.setStopReason(id, Download.STOP_REASON_NONE) }, 1_000)
+                    }
+                    else if (now - prev.second > STALL_MS) {
+                        val next = patience.nothing(id, online(ctx))
+                        Log.w(TAG, "$id stalled at ${d.bytesDownloaded} bytes: $next")
+                        lastBytes[id] = d.bytesDownloaded to now
+                        when (next) {
+                            LinkPatience.Next.RECONNECT -> {
+                                dm.setStopReason(id, STALL_STOP)
+                                main.postDelayed({
+                                    // Paused by the user in that second: leave it paused
+                                    if (runCatching { dm.downloadIndex.getDownload(id) }.getOrNull()?.stopReason == STALL_STOP) dm.setStopReason(id, Download.STOP_REASON_NONE)
+                                }, 1_000)
+                            }
+                            // Same silence after every reconnect: another source, instead of this link forever
+                            LinkPatience.Next.SWITCH -> DownloadStarter.refresh(ctx, d, nextSource = true)
+                            LinkPatience.Next.GIVE_UP -> {
+                                dm.setStopReason(id, GAVE_UP_STOP)
+                                DownloadMeta.of(d)?.let { DownloadNotifier.failed(ctx, id, DownloadNotifier.name(it), "No source is sending this video right now. Retry later.") }
+                            }
+                        }
                     }
                 }
                 main.postDelayed(this, 10_000)
             }
         }, 10_000)
     }
+    const val USER_STOP = 1
     private const val STALL_STOP = 7301
+    private const val GAVE_UP_STOP = 7302   // shown as paused; Resume or Retry starts over
+    private val patience = LinkPatience()
+    /** Failed downloads whose next try is already on the clock. */
+    private val retrying = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    /** The phone's own connection works (checked by Android), so a silent server is the server's fault. */
+    private fun online(ctx: Context): Boolean = runCatching {
+        val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java)
+        cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+    }.getOrDefault(false)
+
+    /** Something is downloading, about to, or due for another try (not: paused, storage full, waiting for Wi-Fi). */
+    fun working(ctx: Context): Boolean = runCatching {
+        val dm = manager(ctx)
+        if (storageFull || dm.downloadsPaused || dm.notMetRequirements != 0) false
+        else retrying.isNotEmpty() || dm.currentDownloads.any { it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_QUEUED || it.state == Download.STATE_RESTARTING }
+    }.getOrDefault(false)
+
+    /**
+     * Queues [request]. In front: through the service, as Media3 wants. In the background Android refuses to start
+     * it (which used to look like "no source had it"), so the download runs in this process, held up by
+     * [ResolveService]; Media3 brings its own service back as soon as it is allowed to.
+     */
+    fun add(ctx: Context, request: androidx.media3.exoplayer.offline.DownloadRequest, stop: Int = Download.STOP_REASON_NONE) {
+        val dm = manager(ctx)
+        if (com.anees.novamobile.AppVisible.now && runCatching {
+                androidx.media3.exoplayer.offline.DownloadService.sendAddDownload(ctx, NovaDownloadService::class.java, request, stop, false) }
+                .onFailure { Log.w(TAG, "service refused: ${it.message}") }.isSuccess) return
+        dm.addDownload(request, stop)
+        if (!storageFull) dm.resumeDownloads()
+    }
+
+    /** Every unfinished download, and those still waiting for a source, until resumed. */
+    fun pauseAll(ctx: Context) {
+        val dm = manager(ctx)
+        all(ctx).filter { it.state != Download.STATE_COMPLETED && it.state != Download.STATE_FAILED && it.state != Download.STATE_REMOVING }
+            .forEach { dm.setStopReason(it.request.id, USER_STOP) }
+        DownloadStarter.pausePending(ctx, true)
+    }
+
+    private fun saved(r: androidx.media3.exoplayer.offline.DownloadRequest) = SavedFile(!DownloadStarter.isProgressive(r.uri.toString()),
+        r.streamKeys.map { "${it.periodIndex}.${it.groupIndex}.${it.streamIndex}" }.toSet(), r.customCacheKey, DownloadMeta.of(r.data)?.provider)
+
+    /** Before [request] takes over an existing download: when it is other data, the old download is deleted first. */
+    suspend fun makeRoom(ctx: Context, request: androidx.media3.exoplayer.offline.DownloadRequest) {
+        val old = get(ctx, request.id) ?: return
+        if (old.state != Download.STATE_REMOVING && saved(old.request).continuedBy(saved(request))) return
+        val dm = manager(ctx)
+        val gone = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val listener = object : DownloadManager.Listener {
+            override fun onDownloadRemoved(m: DownloadManager, d: Download) { if (d.request.id == request.id) gone.complete(Unit) }
+        }
+        dm.addListener(listener)
+        try {
+            Log.i(TAG, "${request.id}: other file now, removing ${old.bytesDownloaded shr 20} MB of the old one")
+            dm.removeDownload(request.id)
+            if (kotlinx.coroutines.withTimeoutOrNull(20_000) { gone.await() } == null) Log.w(TAG, "${request.id}: old file still being removed")
+        } finally { dm.removeListener(listener) }
+    }
 
     private fun watchNetwork(ctx: Context, dm: DownloadManager) {
         val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java) ?: return
@@ -548,7 +643,13 @@ object NovaDownloads {
 
     fun clearStorageFull(ctx: Context) { storageFull = false; manager(ctx).resumeDownloads() }
 
-    fun retry(ctx: Context, d: Download) { LocalStore.setDlAttempts(d.request.id, 0); manager(ctx).addDownload(d.request) }
+    fun retry(ctx: Context, d: Download) {
+        freshStart(d.request.id)
+        manager(ctx).addDownload(d.request)   // also clears a stop reason
+    }
+
+    /** Forget earlier failures of [id]. */
+    fun freshStart(id: String) { LocalStore.setDlAttempts(id, 0); patience.reset(id) }
 
     private fun cleanOrphans(ctx: Context) {
         val keep = all(ctx).flatMap { d -> DownloadMeta.of(d)?.let { it.subtitles.orEmpty() + listOfNotNull(it.subtitle) }.orEmpty() +

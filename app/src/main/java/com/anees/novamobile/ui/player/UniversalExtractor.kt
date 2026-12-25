@@ -65,7 +65,7 @@ object UniversalExtractor {
         if (!synchronized(seen) { seen.add(url) } || isAd(url)) return null
         val html = fetch(url, referer, ua) ?: return null
         // The "page" is already a playlist (direct links, frames pointing straight at the stream)
-        if (html.trimStart().startsWith("#EXTM3U")) return WebStreamSniffer.Sniffed(url, mapOf("Referer" to referer), ua, emptyList())
+        if (html.trimStart().startsWith("#EXTM3U")) return WebStreamSniffer.Sniffed(com.anees.novamobile.data.sources.LinkProbe.playlistUrl(url), mapOf("Referer" to referer), ua, emptyList())
         val found = scan(html, url)
         val origin = URI(url).resolve("/").toString().removeSuffix("/")
         val headers = mapOf("Referer" to url, "Origin" to origin)

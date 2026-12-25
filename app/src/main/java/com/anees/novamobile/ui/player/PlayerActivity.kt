@@ -113,6 +113,8 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
     private var target: StreamExtractor.Target? = null
     private var providers = StreamExtractor.ordered()
     private var providerIndex = 0
+    /** Sources that failed or were passed over for this episode; the search goes through all the others. */
+    private val spent = mutableSetOf<StreamExtractor.Provider>()
     /** Every stream found for this episode with its real audio languages, for the language menu. */
     private val langSources = mutableListOf<Triple<StreamExtractor.Provider, WebStreamSniffer.Sniffed, List<String>>>()
     private var langJob: kotlinx.coroutines.Job? = null
@@ -121,8 +123,12 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
     private var userPicked = false
     /** Sources already searched for this episode, so later waves don't repeat them. */
     private val raced = mutableSetOf<StreamExtractor.Provider>()
+    /** The race ended before every language source answered: the menu is completed while playing. */
+    private var languagesMissing = false
     private var resumeMs = 0L
     private var awaitingResumeChoice = false
+    /** Resume point of an episode only known as a share of its length; applied once the duration is. */
+    private var resumeFraction = 0f
     private var introRange: LongRange? = null
     private var outroRange: LongRange? = null
     private var skipShownAt = 0L
@@ -180,7 +186,6 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
         /** Sources searched per wave in race(), and the gap between their starts. */
         private const val WAVE = 3
         private const val WAVE_STAGGER_MS = 4_000L
-        private const val COLLECT_MS = 5_000L
         /** Longest wait for a source with your language after the first answer. */
         private const val DUB_WAIT_MS = 14_000L
         private const val SETTLE_MS = 1_500L
@@ -232,6 +237,15 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
         }
     }
 
+    /** Locking the screen leaves a picture-in-picture window "visible": stop the sound ourselves. */
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (!inPip) return
+            saveProgress()
+            player?.pause()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         live = java.lang.ref.WeakReference(this)
@@ -270,11 +284,13 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
         pickSourceBtn = findViewById(R.id.btn_pick_source)
         skipBtn = findViewById(R.id.btn_skip)
 
-        card = Gson().fromJson(intent.getStringExtra(EXTRA_CARD), MediaCard::class.java)
+        // Recreated (also after process death): what was playing, not what first opened the player
+        val from = savedInstanceState?.takeIf { it.containsKey(EXTRA_CARD) } ?: intent.extras
+        card = Gson().fromJson(from?.getString(EXTRA_CARD), MediaCard::class.java)
         settings = LocalStore.settings()
         boost = settings.volumeBoost
-        season = intent.getIntExtra(EXTRA_SEASON, 0)
-        episode = intent.getIntExtra(EXTRA_EPISODE, 0)
+        season = from?.getInt(EXTRA_SEASON, 0) ?: 0
+        episode = from?.getInt(EXTRA_EPISODE, 0) ?: 0
         originalModeId = window.attributes.preferredDisplayModeId
 
         findViewById<ImageView>(R.id.loading_backdrop).apply {
@@ -296,6 +312,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
         gestures = PlayerGestures(this, playerView, this).also { it.attach() }
         immersive()
         ContextCompat.registerReceiver(this, pipReceiver, IntentFilter(ACTION_PIP), ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
 
         startEpisode(season, episode)
     }
@@ -310,6 +327,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
             return
         }
         resumeOnReturn = false
+        setIntent(intent)
         saveProgress()
         finishOfflineIfWatched(); offlineItem = null   // before card changes: the finished copy is the old title's
         card = Gson().fromJson(json, MediaCard::class.java)
@@ -317,6 +335,13 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
         seasonEpisodes = emptyList()
         findViewById<ImageView>(R.id.loading_backdrop).load(card.backdropUrl ?: card.posterUrl)
         startEpisode(intent.getIntExtra(EXTRA_SEASON, 0), intent.getIntExtra(EXTRA_EPISODE, 0))
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(EXTRA_CARD, Gson().toJson(card))
+        outState.putInt(EXTRA_SEASON, season)
+        outState.putInt(EXTRA_EPISODE, episode)
     }
 
     // ── Episode start / resume prompt ─────────────────────────────────────────
@@ -330,7 +355,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
         season = s; episode = e
         providers = StreamExtractor.ordered()
         providerIndex = 0
-        langJob?.cancel(); langSources.clear(); raced.clear()
+        langJob?.cancel(); langSources.clear(); raced.clear(); spent.clear()
         introRange = null
         outroRange = null
         skipShownAt = 0
@@ -343,32 +368,41 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
         proxyLastResort = null
         qualityLastResort = null
         offlineSubFiles = emptyList()
+        closeSync()   // it would save the old timing to this episode
         subSync.set(0)   // another episode, another subtitle file
         listOf(skipBtn, nextCard, retryBtn, pickSourceBtn, episodesBtn, nextEpBtn).forEach { it.visibility = View.GONE }
         closeDrawer()
         releasePlayer()
-        topTitle.text = title()
-        episodeLine = ""
-        topSub.text = ""
+        topTitle.text = card.title
+        episodeLine = when {
+            card.type == MediaType.SERIES -> "S$s · E$e"
+            card.type == MediaType.ANIME && card.episodes != 1 -> "E$e"
+            else -> ""
+        }
+        topSub.text = episodeLine
         findViewById<TextView>(R.id.loading_title).text = title()
         loadingLayer.visibility = View.VISIBLE
         loadingLayer.alpha = 1f
 
         val saved = LocalStore.historyFor(card)
-        resumeMs = if (saved != null && (card.type == MediaType.MOVIE || (saved.season == s && saved.episode == e)) && saved.positionMs > 30_000 && saved.progress < 0.95f)
-            saved.positionMs else 0L
+        val resume = PlaybackRules.resume(saved, card.type == MediaType.MOVIE, s, e, LocalStore.episodeProgress(key())["$s:$e"])
+        resumeMs = resume.ms
+        resumeFraction = resume.fraction
 
         // Ask Resume / Start Over while the source search runs in the background (no extra wait)
-        if (resumeMs > 0) {
+        awaitingResumeChoice = false
+        if (resumeMs > 0 || resumeFraction > 0f) {
             awaitingResumeChoice = true
             ActionSheet.show(this, title(), listOf(
-                ActionSheet.Item("Resume from ${fmt(resumeMs)}") { onResumeChoice(resumeMs) },
-                ActionSheet.Item("Start from Beginning") { onResumeChoice(0) }
+                ActionSheet.Item(if (resumeMs > 0) "Resume from ${fmt(resumeMs)}" else "Resume (${(resumeFraction * 100).toInt()}% watched)") { onResumeChoice(resumeMs) },
+                ActionSheet.Item("Start from Beginning") { resumeFraction = 0f; onResumeChoice(0) }
             ), onDismiss = { if (awaitingResumeChoice) onResumeChoice(resumeMs) })
         }
 
         offlineItem = null
+        offlineDlId = null
         offlineRetries = 0
+        target = null   // the previous episode's: a source switch must not search with it
         streamJob?.cancel()
         extrasJob?.cancel()   // a late answer for the previous episode must not overwrite this one's
         // Downloaded? Play the saved copy: no search, works offline
@@ -385,13 +419,13 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
             // Family-safe check runs alongside the stream search instead of before it
             launch {
                 if (repo.isBlocked(card)) {
-                    streamJob?.cancel(); releasePlayer()
+                    streamJob?.cancel(); extrasJob?.cancel(); releasePlayer()
                     showRetry("This title isn't available in Nova", retry = false)
                 }
             }
             target = StreamExtractor.resolveTarget(card, s, e, repo)
             if (target == null) { showRetry("Couldn't match this title to a stream source."); return@launch }
-            launch { loadExtras() }
+            startExtras()
             findSource()
         }
     }
@@ -400,7 +434,15 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
         if (!awaitingResumeChoice) return
         awaitingResumeChoice = false
         resumeMs = ms
-        player?.let { it.seekTo(ms); it.playWhenReady = true }
+        player?.let { it.seekTo(ms); it.playWhenReady = true; applyResumeFraction(it) }
+    }
+
+    private fun applyResumeFraction(exo: ExoPlayer) {
+        val f = resumeFraction
+        if (f <= 0f || awaitingResumeChoice || exo.duration <= 0) return
+        resumeFraction = 0f
+        val ms = (exo.duration * f).toLong()
+        if (ms > 30_000) { resumeMs = ms; exo.seekTo(ms) }
     }
 
     // ── Source search: health-ordered, cached, three at a time in staggered waves ──
@@ -413,7 +455,9 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
         // An instant start gives the search a moment; a race takes longer than the search anyway
         if (providers.any { StreamExtractor.cached(it, t) != null }) OpenSubs.await(t, repo, subLangs(), 1_500)
         if (playSavedPick(t)) return
-        while (providerIndex < providers.size) {
+        while (true) {
+            providerIndex = PlaybackRules.nextUntried(providers.size, providerIndex) { providers[it] in spent }
+            if (providerIndex >= providers.size) break
             val p = providers[providerIndex]
             val cachedLink = StreamExtractor.cached(p, t)
             if (cachedLink != null) {
@@ -426,7 +470,10 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
             val inFlight = Prefetcher.claim(StreamExtractor.embedUrl(p, t))
             if (inFlight != null) {
                 showStatus("Connecting to ${sourceLabel(p)}")
-                val r = runCatching { inFlight.await() }.getOrNull()
+                // A cancelled prefetch falls back to a normal lookup; our own cancellation must still stop us
+                val r = try { inFlight.await() }
+                    catch (e: CancellationException) { currentCoroutineContext().ensureActive(); null }
+                    catch (e: Exception) { null }
                 if (r != null) {
                     StreamExtractor.remember(p, t, r)
                     if (proxyOnly(r)) continue
@@ -439,7 +486,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
             // every hidden page at once but still beats waiting out one full timeout per source
             // Race every multi-audio source at once (most are cheap HTTP resolvers) to find the richest stream
             // Movies, series and anime alike: every multi-audio source left joins, wherever it sits in the order
-            val rest = providers.drop(providerIndex).filter { it == p || it !in raced }
+            val rest = (providers.drop(providerIndex) + providers.take(providerIndex)).filter { it !in spent }
             val wave = (rest.take(WAVE) + rest.filter { it.multiAudio }).distinct()
             raced += wave
             showStatus("Connecting to ${sourceLabel(p)}")
@@ -453,8 +500,6 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
                 play(won.second)
                 return
             }
-            providerIndex++
-            while (providerIndex < providers.size && providers[providerIndex] in raced) providerIndex++
         }
         proxyLastResort?.let { s -> proxyLastResort = null; Log.i(TAG, "last resort: source's own proxy"); play(s, bypassProxy = false); return }
         qualityLastResort?.let { s -> qualityLastResort = null; Log.i(TAG, "last resort: only sub-720p sources answered"); play(s); return }
@@ -473,7 +518,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
         val (name, v) = StreamExtractor.splitPick(pk)
         val p = providers.firstOrNull { it.name == name } ?: return false
         showStatus("Connecting to your pick: $name")
-        val r = StreamExtractor.cached(p, t) ?: searchOne(t, p) ?: return false.also { Log.i(TAG, "saved pick $pk didn't answer") }
+        val r = StreamExtractor.cached(p, t) ?: searchOne(t, p) ?: return false.also { spent += p; Log.i(TAG, "saved pick $pk didn't answer") }
         StreamExtractor.remember(p, t, r)
         val s = StreamExtractor.variant(r, v) ?: r
         providerIndex = providers.indexOf(p).coerceAtLeast(0)
@@ -522,12 +567,14 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
      */
     private fun proxyOnly(s: WebStreamSniffer.Sniffed): Boolean {
         val origin = originHost(s.url) ?: return false
-        if (!s.url.contains("proxy?") || !LocalStore.directBad(origin) || providerIndex >= providers.size - 1) return false
+        if (!s.url.contains("proxy?") || !LocalStore.directBad(origin) || !otherUntried()) return false
         if (proxyLastResort == null) proxyLastResort = s
         Log.i(TAG, "${providers.getOrNull(providerIndex)?.name}: proxy-only link, trying other sources first")
-        providerIndex++
+        providers.getOrNull(providerIndex)?.let { spent += it }
         return true
     }
+
+    private fun otherUntried() = providers.indices.any { it != providerIndex && providers[it] !in spent }
 
     /** Saved download: same player and track rules, data from the download store, subtitles from disk. */
     private fun online(): Boolean {
@@ -561,7 +608,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
                     val id = d.request.id
                     val self = java.lang.ref.WeakReference(this@PlayerActivity)   // the job outlives the screen: don't hold it
                     com.anees.novamobile.download.SubAligner.enqueue(applicationContext, id) { changed ->
-                        self.get()?.let { a -> if (changed && !a.isDestroyed && !a.isFinishing && a.offlineDlId == id) a.reloadOfflineSubs() }
+                        self.get()?.let { a -> if (changed && !a.isDestroyed && !a.isFinishing && a.offlineDlId == id) a.reloadOfflineSubs(retimed = true) }
                     }
                 }
                 loadExtras()
@@ -586,7 +633,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
     }
 
     /** Subtitle files changed on disk (matched to the audio, or picked): re-open the saved copy in place with them. */
-    private fun reloadOfflineSubs(select: java.io.File? = null) {
+    private fun reloadOfflineSubs(select: java.io.File? = null, retimed: Boolean = false) {
         val p = player ?: return
         val item = offlineItem ?: return
         val id = offlineDlId ?: return
@@ -603,8 +650,10 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
         p.setMediaItem(updated, pos)
         p.prepare()
         p.playWhenReady = playing
-        subSync.set(0)   // the file itself is timed now; a manual shift on top would undo it
-        syncKeys().forEach { LocalStore.setSubOffset(it, 0) }
+        if (retimed) {
+            subSync.set(0)   // the file itself is timed now; a manual shift on top would undo it
+            syncKeys().forEach { LocalStore.setSubOffset(it, 0) }
+        }
         val want = select?.let { f -> subs.firstOrNull { it.uri.path == f.absolutePath }?.id }
         if (want == null) applyTrackPrefs(p) else selectTextWhenReady(p, want)
     }
@@ -734,8 +783,8 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
 
     /**
      * Searches every provider in [wave]: hidden pages start 0s/4s/8s apart, resolvers (plain HTTP)
-     * at once. After the first answer the others get [COLLECT_MS] more; the stream with the most
-     * real audio languages (yours first) wins.
+     * at once. After a good answer the others get [PlaybackRules.raceWaitMs] more; the stream with the
+     * most real audio languages (yours first) wins.
      */
     private suspend fun race(t: StreamExtractor.Target, wave: List<StreamExtractor.Provider>):
             Pair<StreamExtractor.Provider, WebStreamSniffer.Sniffed>? = coroutineScope {
@@ -753,24 +802,32 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
             search(p, if (p.resolver != null) 0L else pages++ * WAVE_STAGGER_MS)
         }
         var pending = jobs.size
+        val waiting = wave.toMutableSet()
         val found = mutableListOf<Pair<StreamExtractor.Provider, WebStreamSniffer.Sniffed>>()
         var deadline = 0L
         while (pending > 0) {
             val next = if (found.isEmpty()) results.receive()
                 else withTimeoutOrNull((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1)) { results.receive() } ?: break
             val (p, r) = next
-            pending--
-            if (r == null) { Log.i(TAG, "${p.name} gave nothing"); LocalStore.reportProvider(p.name, false); continue }
-            found += p to r
+            pending--; waiting -= p
             val now = SystemClock.elapsedRealtime()
+            // Slow pages that mostly fail aren't worth holding up a stream that's ready
+            val longShots = waiting.all { it.resolver == null && (com.anees.novamobile.data.health.SourceHealth.rate(it.name) ?: 1.0) < 0.5 }
+            if (r == null) {
+                spent += p; Log.i(TAG, "${p.name} gave nothing"); LocalStore.reportProvider(p.name, false)
+                if (found.isNotEmpty() && longShots) deadline = minOf(deadline, now + PlaybackRules.LONG_SHOT_MS)
+                continue
+            }
+            found += p to r
             // Multi-audio pages (VidLux) often answer last: while every answer has one language, wait
-            // longer for them; once a stream has several, give the rest a short moment to beat it
+            // longer for them; once a stream is good, the rest get a short moment to beat it
             if (deadline == 0L) { deadline = now + DUB_WAIT_MS; showStatus("Checking languages…") }
             val langs = AudioProbe.langs(r)
             val want = wantedLang()
-            if (langs.size >= 2 && (want == null || want in langs)) deadline = minOf(deadline, now + COLLECT_MS)
+            PlaybackRules.raceWaitMs(langs, want, longShots)?.let { deadline = minOf(deadline, now + it) }
         }
         jobs.forEach { it.cancel() }
+        languagesMissing = waiting.any { it.multiAudio && it.resolver != null }
         if (found.isEmpty()) return@coroutineScope null
         found.forEach { (p, r) -> StreamExtractor.remember(p, t, r) }
         // Language variants (separate per-language streams) compete as their own entries
@@ -802,7 +859,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
                 providers.filter { it.multiAudio && (it.resolver != null || it == cur) }.map { p ->
                     async {
                         val r = if (p == cur) now else StreamExtractor.cached(p, t)
-                            ?: withTimeoutOrNull(p.timeoutMs) { runCatching { p.resolver!!.invoke(t) }.getOrNull() }
+                            ?: withTimeoutOrNull(p.budgetMs) { runCatching { p.resolver!!.invoke(t) }.getOrNull() }
                         r?.let { StreamExtractor.remember(p, t, it); it.withVariants().map { v -> Triple(p, v, AudioProbe.langs(v)) } }
                     }
                 }.awaitAll().filterNotNull().flatten()
@@ -831,9 +888,9 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
     private suspend fun searchOne(t: StreamExtractor.Target, p: StreamExtractor.Provider): WebStreamSniffer.Sniffed? {
         StreamExtractor.cached(p, t)?.let { return it }   // already found: answers the race at once
         val resolver = p.resolver
-        if (resolver != null) return withTimeoutOrNull(p.timeoutMs) { runCatching { resolver.invoke(t) }.onFailure { if (it is CancellationException) throw it; Log.w(TAG, "${p.name} failed: ${it.message}") }.getOrNull() }
+        if (resolver != null) return withTimeoutOrNull(p.budgetMs) { runCatching { resolver.invoke(t) }.onFailure { if (it is CancellationException) throw it; Log.w(TAG, "${p.name} failed: ${it.message}") }.getOrNull() }
         val sn = WebStreamSniffer(this@PlayerActivity, root).also { sniffers += it }
-        return try { StreamExtractor.sniffUrl(p, t)?.let { sn.sniff(it, p.timeoutMs) } } catch (e: CancellationException) { throw e } catch (e: Exception) { Log.w(TAG, "${p.name} page failed: ${e.message}"); null } finally { sniffers -= sn }
+        return try { StreamExtractor.sniffUrl(p, t)?.let { sn.sniff(it, p.budgetMs) } } catch (e: CancellationException) { throw e } catch (e: Exception) { Log.w(TAG, "${p.name} page failed: ${e.message}"); null } finally { sniffers -= sn }
     }
 
     /**
@@ -844,7 +901,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
     private suspend fun qualityGate(s: WebStreamSniffer.Sniffed): Boolean {
         if (offlineItem != null) return true
         // CAM recording, the cut you don't want (Settings), or so short it's another title: other sources first
-        if (providerIndex < providers.size - 1) {
+        if (otherUntried()) {
             val t = target
             val movie = card.type == MediaType.MOVIE || t?.isMovie == true
             val expected = if (movie) card.runtime else seasonEpisodes.firstOrNull { it.episodeNumber == episode }?.runtime
@@ -852,7 +909,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
             if (CutRules.avoid(sec, s.meta, expected, movie, card.title)) {
                 Log.i(TAG, "${providers.getOrNull(providerIndex)?.name}: CAM / unwanted cut / wrong length (${sec}s), trying other sources")
                 if (qualityLastResort == null) qualityLastResort = s
-                providerIndex++
+                providers.getOrNull(providerIndex)?.let { spent += it }
                 return false
             }
         }
@@ -863,7 +920,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
         Log.i(TAG, "${p?.name}: best variant ${max}p is below ${QualityGate.MIN_HEIGHT}p, trying other sources")
         p?.let { LocalStore.reportProvider(it.name, false) }
         if (qualityLastResort == null) qualityLastResort = s
-        providerIndex++
+        p?.let { spent += it }
         return false
     }
 
@@ -888,6 +945,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
                 }
             }
             offlineItem = null
+            offlineDlId = null
             usedCache = false
             showStatus("Downloaded copy didn't play · streaming instead")
             switchSource(0)
@@ -916,9 +974,9 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
         }
         if (t != null && p != null) {
             StreamExtractor.forget(p, t)
-            if (!usedCache) { LocalStore.reportProvider(p.name, false); providerIndex++ }
+            if (!usedCache) { LocalStore.reportProvider(p.name, false); spent += p }
             // Another stream found for this episode beats a new search
-            langSources.removeAll { it.first == p }
+            langSources.removeAll { it.first == p || it.first in spent }
             val want = wantedLang()
             langSources.maxByOrNull { AudioProbe.score(it.third, want ?: "orig") }?.let { (np, ns, ls) ->
                 Log.i(TAG, "trying ${np.name}, already found for this episode")
@@ -943,13 +1001,23 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
         loadingLayer.visibility = View.VISIBLE
         streamJob?.cancel()
         streamJob = lifecycleScope.launch {
-            if (target == null) target = StreamExtractor.resolveTarget(card, season, episode, repo)
+            if (target == null) {
+                target = StreamExtractor.resolveTarget(card, season, episode, repo)
+                if (target != null) startExtras()   // cancelled before it got that far the first time
+            }
             findSource()
         }
     }
 
+    /** Next episode, episode list and skip times. Its own job: switching source must not cancel it. */
+    private fun startExtras() {
+        extrasJob?.cancel()
+        extrasJob = lifecycleScope.launch { loadExtras() }
+    }
+
     private suspend fun loadExtras() {
         val t = target ?: return
+        if (t.isMovie) episodeLine = ""
         if (card.type == MediaType.ANIME && t.malId != null) {
             val skips = StreamExtractor.animeSkips(t.malId, episode)
             introRange = skips["op"]
@@ -962,7 +1030,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
                 val eps = repo.getSeasonEpisodes(card.id, season)
                 seasonEpisodes = eps
                 eps.firstOrNull { it.episodeNumber == episode }?.let { ep ->
-                    if (ep.name.isNotBlank()) { episodeLine = "E$episode  ·  ${ep.name}"; updateTimes() }
+                    if (ep.name.isNotBlank()) { episodeLine = "S$season · E$episode  ·  ${ep.name}"; updateTimes() }
                 }
                 val seasons = card.totalSeasons ?: repo.getSeriesDetail(card.id)?.second?.numberOfSeasons ?: season
                 // Episode numbers, not list size (gaps happen); an empty list is a failed fetch, not "last episode"
@@ -1013,7 +1081,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
      */
     private fun play(s: WebStreamSniffer.Sniffed, bypassProxy: Boolean = true) {
         current = s
-        if (offlineItem == null && langSources.isEmpty() && langJob?.isActive != true) gatherLanguages(s)
+        if (offlineItem == null && (langSources.isEmpty() || languagesMissing) && langJob?.isActive != true) { languagesMissing = false; gatherLanguages(s) }
         val origin = originHost(s.url)
         bypassedProxy = bypassProxy && s.url.contains("proxy?") && origin != null && !LocalStore.directBad(origin)
         // Stream tokens are often locked to the IP family the WebView used (usually IPv6)
@@ -1096,6 +1164,9 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
             .setHandleAudioBecomingNoisy(true)       // headphones unplugged: pause
+            // Audio focus: calls and other apps' sound pause or duck us instead of playing over each other
+            .setAudioAttributes(androidx.media3.common.AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
             .build()
         player = exo
         audioPicked = false
@@ -1122,6 +1193,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
                         readyTimeout?.cancel()
                         buffering.visibility = View.GONE
                         findViewById<View>(R.id.center_controls).visibility = View.VISIBLE
+                        applyResumeFraction(exo)
                         if (loadingLayer.visibility == View.VISIBLE) {
                             Log.i(TAG, "timing: first frame ${SystemClock.elapsedRealtime() - playPressedAt}ms after Play")
                             loadingLayer.animate().alpha(0f).setDuration(300).withEndAction { loadingLayer.visibility = View.GONE }.start()
@@ -1137,8 +1209,9 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
                         saveProgress()
                         when {
                             sleepAtEnd -> goToSleep()
-                            nextEpisode != null && settings.autoplayNext -> playNext()
-                            nextEpisode != null -> { nextDismissed = false; showNextCard(countdown = false) }
+                            nextEpisode != null && settings.autoplayNext && !nextDismissed -> playNext()
+                            // Dismissed to watch the credits, or autoplay off: offer it, don't jump
+                            nextEpisode != null -> { if (!settings.autoplayNext) nextDismissed = false; showNextCard(countdown = false) }
                             else -> finish()
                         }
                     }
@@ -1193,7 +1266,8 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
         exo.setPlaybackSpeed(speed)
         exo.prepare()
         // Search finished after the user left (Home / lock): load paused, carry on when they come back
-        val visible = inPip || lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+        val screenOn = getSystemService(android.os.PowerManager::class.java)?.isInteractive != false
+        val visible = (inPip && screenOn) || lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
         exo.playWhenReady = !awaitingResumeChoice && visible
         if (!visible && !awaitingResumeChoice) resumeOnReturn = true
 
@@ -1272,7 +1346,10 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
     /** Subtitle height: the user's position, lifted clear of the time bar while controls show. */
     private fun subBottom(controls: Boolean): Float {
         val base = LocalStore.settings().subtitleBottom.coerceIn(SUB_REST, 0.82f)
-        return if (controls) maxOf(base, 0.2f) else base
+        if (!controls) return base
+        val bar = findViewById<View>(R.id.exo_bottom_bar)?.height ?: 0
+        val above = if (bar > 0 && playerView.height > 0) (bar.toFloat() / playerView.height).coerceAtMost(0.6f) else 0f
+        return maxOf(base, 0.2f, above)
     }
 
     private fun subtitlesShowing(): Boolean =
@@ -1349,15 +1426,39 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
             clipToOutline = true
         }
         speedBtn.text = speedLabel(speed)
+        val bottomBar = findViewById<View>(R.id.exo_bottom_bar)
+        findViewById<com.anees.novamobile.ui.sources.FlowLayout>(R.id.bottom_buttons).endLast = true
+        keepClearOfBars(bottomBar)
+        // The bar is taller when its buttons wrap: skip / up-next follow it
+        bottomBar.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            listOf(skipBtn, nextCard).forEach { card ->
+                val lp = card.layoutParams as FrameLayout.LayoutParams
+                val m = v.height + 12.dp
+                if (v.height > 0 && lp.bottomMargin != m) card.post { lp.bottomMargin = m; card.layoutParams = lp }
+            }
+        }
         // Skip / up-next sit above the time bar while controls show, lower when they hide
         playerView.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v ->
-            val lift = if (v == View.VISIBLE) 0f else 56f.dp
+            val lift = if (v == View.VISIBLE) 0f else maxOf(bottomBar.height - 48.dp, 0).toFloat()
             skipBtn.animate().translationY(lift).setDuration(200).start()
             nextCard.animate().translationY(lift).setDuration(200).start()
             // Subtitles move up out of the way of the time bar while controls show
             placeSubs(subBottom(v == View.VISIBLE))
             if (v == View.VISIBLE) updateTimes()
         })
+    }
+
+    /** Gesture bar and cutout: the bars are hidden, but their space is still where the system takes swipes. */
+    private fun keepClearOfBars(bottomBar: View) {
+        val top = findViewById<View>(R.id.player_top)
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(playerView) { _, ins ->
+            val nav = ins.getInsetsIgnoringVisibility(androidx.core.view.WindowInsetsCompat.Type.navigationBars())
+            val cut = ins.getInsets(androidx.core.view.WindowInsetsCompat.Type.displayCutout())
+            val l = maxOf(nav.left, cut.left); val r = maxOf(nav.right, cut.right)
+            top.setPadding(8.dp + l, 8.dp + cut.top, 8.dp + r, 0)
+            bottomBar.setPadding(16.dp + l, 0, 16.dp + r, maxOf(8.dp, nav.bottom, cut.bottom))
+            ins
+        }
     }
 
     private fun rotate() {
@@ -1471,6 +1572,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
 
     private fun showNextCard(countdown: Boolean) {
         val next = nextEpisode ?: return
+        @Suppress("NAME_SHADOWING") val countdown = countdown && !sleepAtEnd   // "stop at the end" means no autoplay
         val ep = if (next.first == season) seasonEpisodes.firstOrNull { it.episodeNumber == next.second } else null
         findViewById<TextView>(R.id.next_title).text = buildString {
             append(if (card.type == MediaType.ANIME) "Episode ${next.second}" else "S${next.first} · E${next.second}")
@@ -1716,7 +1818,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
 
     private fun saveProgress() {
         val p = player ?: return
-        if (p.duration <= 0) return
+        if (p.duration <= 0 || resumeFraction > 0f) return   // not at the resume point yet: don't overwrite it
         LocalStore.saveProgress(HistoryEntry(card, season, episode, p.currentPosition, p.duration))
         LocalStore.setEpisodeProgress(key(), season, episode, p.currentPosition.toFloat() / p.duration)
         if (!syncedWatched && p.currentPosition > p.duration * 0.9) { syncedWatched = true; com.anees.novamobile.sync.Sync.watched(card, season, episode) }
@@ -1841,7 +1943,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
             }.onFailure { Log.w(TAG, "subtitle match failed", it) }.getOrNull()
             if (isDestroyed || offlineDlId != dl) return@launch
             when (r?.outcome) {
-                com.anees.novamobile.download.SubAligner.Outcome.CHANGED -> { reloadOfflineSubs(select = r.file); say("Subtitles matched to the audio") }
+                com.anees.novamobile.download.SubAligner.Outcome.CHANGED -> { reloadOfflineSubs(select = r.file, retimed = true); say("Subtitles matched to the audio") }
                 com.anees.novamobile.download.SubAligner.Outcome.ALREADY_GOOD -> { if (r.file != null) reloadOfflineSubs(select = r.file); say("These subtitles already fit the audio best") }
                 com.anees.novamobile.download.SubAligner.Outcome.NO_SUBTITLES -> say("No subtitles in this language to match")
                 com.anees.novamobile.download.SubAligner.Outcome.NO_AUDIO -> say("Couldn't read this file's audio")
@@ -1852,11 +1954,12 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
 
     private fun useVersion(v: OpenSubs.Version) {
         say("Getting subtitles…")
+        val s = season; val e = episode; val c = card   // the download is slow: the episode may change under it
         lifecycleScope.launch {
             val raw = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { SubtitleCleaner.cleaned(this@PlayerActivity, v.url, com.anees.novamobile.data.api.RetrofitClient.base, emptyMap()) }.getOrNull()
             }
-            if (isDestroyed) return@launch
+            if (isDestroyed || season != s || episode != e || card != c) return@launch
             if (raw == null || raw.length() < 20) { say("Couldn't get those subtitles"); return@launch }
             LocalStore.setSubtitleFor(key(), v.lang)
             rememberSubsOn(true)
@@ -1868,8 +1971,9 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
                     runCatching { com.anees.novamobile.download.SubAligner.alignInto(this@PlayerActivity, dl, raw, out) }.getOrDefault(false)
                         .also { if (!it) raw.copyTo(out, overwrite = true) }
                 }
+                val moved = timed && kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { cueStarts(raw) != cueStarts(out) }
                 if (isDestroyed || offlineDlId != dl) return@launch
-                reloadOfflineSubs(select = out)
+                reloadOfflineSubs(select = out, retimed = moved)
                 if (!timed) say("Couldn't read the audio; use Subtitle timing if they're off")
                 return@launch
             }
@@ -1888,6 +1992,9 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
             selectTextWhenReady(p, id)
         }
     }
+
+    /** When each line of [f] starts: tells whether the aligner moved a subtitle or left it as it was. */
+    private fun cueStarts(f: java.io.File) = com.anees.novamobile.download.SubText.cues(f.readText())?.map { it.startMs }
 
     private fun subtitleSizeSheet() {
         val now = LocalStore.settings().subtitleDp
@@ -1911,6 +2018,33 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
     private fun savedSubOffset() = syncKeys().firstNotNullOfOrNull { LocalStore.subOffset(it) }
     private fun savedAudioDelay() = syncKeys().firstNotNullOfOrNull { LocalStore.audioDelay(it) }
 
+    private var syncDialog: android.app.Dialog? = null
+    private var lineDialog: android.app.Dialog? = null
+    private var lineJob: Job? = null
+
+    private fun closeSync() {
+        lineJob?.cancel()
+        lineDialog?.dismiss()
+        syncDialog?.dismiss()
+    }
+
+    /** "Pick the line you hear": the video keeps playing, and the position at the tap sets the timing. */
+    private fun pickLine(set: (Long) -> Unit) {
+        if (lineJob?.isActive == true || lineDialog?.isShowing == true) return
+        lineJob = lifecycleScope.launch {
+            var all = subSync.lines()
+            var waited = 0
+            while (all == null && waited++ < 20) { delay(100); all = subSync.lines() }   // file still being read
+            if (syncDialog?.isShowing != true) return@launch
+            val now = player?.currentPosition ?: return@launch
+            val picks = all?.let { LinePick.around(it, now, subSync.offsetMs, 60_000) }
+            if (picks == null || picks.lines.isEmpty()) { say(if (all == null) "Loading the subtitle, try again in a moment" else "No subtitle lines near here"); return@launch }
+            lineDialog = LinePicker.show(this@PlayerActivity, picks, subSync.offsetMs) { line ->
+                player?.let { set(LinePick.offsetFor(it.currentPosition, line.startMs, 60_000)) }
+            }
+        }
+    }
+
     /** Timing panel for subtitles or sound: live changes, saved for this episode and this download. */
     private fun syncSheet(subtitles: Boolean) {
         val cur = if (subtitles) subSync.offsetMs else audioDelayMs
@@ -1929,8 +2063,9 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
             subtitles -> "Words before the speech: use +. After it: use −. Saved for this episode."
             else -> "Voices before lips move: use +. After: use −. Saved for this episode."
         }
-        SyncPanel.show(this, if (subtitles) "Subtitle timing" else "Audio timing", note, cur, if (subtitles) 60_000 else 10_000,
-            onChange = { apply(it) }, heardNow = if (subtitles) ({ subSync.offsetForNow() }) else null)
+        syncDialog = SyncPanel.show(this, if (subtitles) "Subtitle timing" else "Audio timing", note, cur, if (subtitles) 60_000 else 10_000,
+            onChange = { apply(it) }, heardNow = if (subtitles) ({ subSync.offsetForNow() }) else null,
+            pickLine = if (subtitles && subSync.hasFile()) ({ set -> pickLine(set) }) else null)
     }
 
     private fun qualitySheet() {
@@ -2088,12 +2223,13 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
             else seasonEpisodes.firstOrNull { it.episodeNumber == episode }?.runtime
         val movie = card.type == MediaType.MOVIE || t.isMovie
         com.anees.novamobile.ui.sources.SourcesPage(this, card, season, episode, com.anees.novamobile.ui.sources.SourcesPage.Mode.STREAM,
-            expected, playingUrl = current?.url) { pick ->
+            { expected }, playingUrl = current?.url) { pick ->
             if (pick == null) { userPicked = false; return@SourcesPage }   // Auto: keep what plays; the next search goes by your settings
             usedCache = false
             userPicked = true
             val (name, v) = StreamExtractor.splitPick(pick.provider)
             val p = providers.firstOrNull { it.name == name } ?: return@SourcesPage
+            spent.remove(p)   // picked by hand: try it again
             val s = pick.stream?.let { StreamExtractor.variant(it, null) } ?: StreamExtractor.cached(p, t)?.let { StreamExtractor.variant(it, v) }
             if (s != null && pick.height > 0 && s.options.isNullOrEmpty()) pickedHeight = pick.height
             if (s != null) switchTo(p, if (pick.height > 0) com.anees.novamobile.download.DownloadStarter.pickOption(s, pick.height) else s)
@@ -2106,7 +2242,7 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
             val ms = LocalStore.providerSpeed(p.name)
             ActionSheet.Item(p.name + (if (ms > 0) "  ·  ~${(ms + 500) / 1000}s" else "") + (if (p.multiAudio) "  ·  multi-audio" else ""),
                 checked = i == providerIndex && player != null) {
-                if (i != providerIndex || player == null) { usedCache = false; userPicked = true; switchSource(i) }
+                if (i != providerIndex || player == null) { usedCache = false; userPicked = true; spent.remove(p); switchSource(i) }
             }
         }, subtitle = "If a stream stutters or lacks your language, try another")
     }
@@ -2115,6 +2251,11 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
     private fun setSleep(minutes: Int) {
         sleepJob?.cancel()
         sleepAt = 0; sleepAtEnd = minutes < 0
+        if (sleepAtEnd && nextDeadline > 0) {   // a countdown already running stops
+            nextDeadline = 0
+            nextCountdown.progress = 1000
+            findViewById<TextView>(R.id.next_play_label).text = "Play next"
+        }
         if (minutes > 0) {
             sleepAt = SystemClock.elapsedRealtime() + minutes * 60_000L
             sleepJob = lifecycleScope.launch { delay(minutes * 60_000L); goToSleep() }
@@ -2223,9 +2364,12 @@ class PlayerActivity : AppCompatActivity(), PlayerGestures.Host {
     override fun onDestroy() {
         super.onDestroy()
         if (live?.get() === this) live = null
+        closeSync()
         runCatching { unregisterReceiver(pipReceiver) }
+        runCatching { unregisterReceiver(screenOffReceiver) }
         subSync.set(0)
         streamJob?.cancel()
+        extrasJob?.cancel()
         sniffers.toList().forEach { it.release() }
         Prefetcher.cancel()
         releasePlayer()

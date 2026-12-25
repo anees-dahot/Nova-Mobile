@@ -1,5 +1,8 @@
 package com.anees.novamobile.ui.search
 
+import com.anees.novamobile.ui.home.chipBackground
+import com.anees.novamobile.ui.common.Parts
+import android.view.ViewGroup
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
@@ -36,6 +39,9 @@ class SearchFragment : Fragment(), TabPage {
     private lateinit var input: EditText
     private lateinit var results: RecyclerView
     private lateinit var title: TextView
+    private lateinit var recentBox: View
+    private lateinit var skeleton: View
+    private lateinit var state: ViewGroup
     private lateinit var recent: LinearLayout
     private lateinit var typeChips: LinearLayout
     /** Results filter: null = everything. Kept while typing, so "anime only" sticks across searches. */
@@ -56,6 +62,14 @@ class SearchFragment : Fragment(), TabPage {
         results = view.findViewById(R.id.search_results)
         title = view.findViewById(R.id.results_title)
         recent = view.findViewById(R.id.recent)
+        recentBox = view.findViewById(R.id.recent_box)
+        skeleton = view.findViewById(R.id.search_skeleton)
+        state = view.findViewById(R.id.search_state)
+        view.findViewById<View>(R.id.recent_clear).setOnClickListener {
+            // Same store LocalStore keeps them in
+            it.context.getSharedPreferences("nova", 0).edit().remove("recent_q").apply()
+            renderRecent()
+        }
         val clear = view.findViewById<View>(R.id.btn_clear)
         results.posterGrid()
         results.itemAnimator = null
@@ -66,6 +80,7 @@ class SearchFragment : Fragment(), TabPage {
 
         input.doAfterTextChanged { e ->
             clear.visibility = if (e.isNullOrEmpty()) View.GONE else View.VISIBLE
+            showRecent()
             runSearch(e?.toString()?.trim() ?: "", 250)
         }
         input.setOnEditorActionListener { v, action, _ ->
@@ -76,7 +91,8 @@ class SearchFragment : Fragment(), TabPage {
         view.findViewById<View>(R.id.btn_browse).setOnClickListener { hideKeyboard(); (activity as? MainActivity)?.openBrowse() }
         typeChips = view.findViewById(R.id.type_chips)
 
-        home.trending.observe(viewLifecycleOwner) { if (input.text.isNullOrBlank()) showCards("Trending Now", it) }
+        home.trending.observe(viewLifecycleOwner) { if ((input.text?.trim()?.length ?: 0) < 2) showTrending() }
+        home.load()
         renderRecent()
     }
 
@@ -97,17 +113,47 @@ class SearchFragment : Fragment(), TabPage {
 
     private fun runSearch(q: String, debounce: Long) {
         searchJob?.cancel()
-        if (q.length < 2) { showCards("Trending Now", home.trending.value ?: emptyList()); return }
+        if (q.length < 2) { showTrending(); return }
         cache[q.lowercase()]?.let { showCards("Results", it); return }
         searchJob = viewLifecycleOwner.lifecycleScope.launch {
             delay(debounce)
-            title.text = "Searching…"
-            val cards = repo.search(q)
-            if (cards.isNotEmpty()) cache[q.lowercase()] = cards   // empty is also what a network failure returns
-            val offline = cards.isEmpty() && requireContext().getSystemService(android.net.ConnectivityManager::class.java)?.let { cm ->
+            // Still typing: the last results stay, dimmed, instead of blinking away with every letter
+            if (results.visibility == View.VISIBLE && title.text == "Results") results.alpha = 0.4f else showLoading()
+            val found = repo.search(q)
+            val cards = found.orEmpty()
+            if (cards.isNotEmpty()) { cache[q.lowercase()] = cards; showCards("Results", cards); return@launch }
+            val offline = requireContext().getSystemService(android.net.ConnectivityManager::class.java)?.let { cm ->
                 cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) != true } == true
-            showCards(when { offline -> "You're offline · connect and search again"; cards.isEmpty() -> "No results for “$q”"; else -> "Results" }, cards)
+            if (offline || found == null) showState(R.drawable.ic_offline, if (offline) "You're offline" else "Couldn't search",
+                if (offline) "Connect to the internet, then try again." else "Something went wrong on the way. Your search is still here.",
+                "Try again") { runSearch(q, 0) }
+            else showState(R.drawable.ic_search, "No results for “$q”", "Check the spelling, or browse by genre and year.", "Browse") {
+                hideKeyboard(); (activity as? MainActivity)?.openBrowse()
+            }
         }
+    }
+
+    private fun showTrending() {
+        val trending = home.trending.value
+        when {
+            trending == null -> showLoading()
+            trending.isEmpty() -> showState(R.drawable.ic_search, "Couldn't load trending", "You can still search by name.", "Try again") {
+                showLoading(); home.refresh()
+            }
+            else -> showCards("Trending Now", trending)
+        }
+    }
+
+    private fun showLoading() {
+        skeleton.visibility = View.VISIBLE
+        state.visibility = View.GONE; results.visibility = View.GONE; title.visibility = View.GONE; typeChips.visibility = View.GONE
+    }
+
+    private fun showState(icon: Int, heading: String, text: String, button: String, onClick: () -> Unit) {
+        state.removeAllViews()
+        state.addView(Parts.empty(requireContext(), icon, heading, text, button, onClick))
+        state.visibility = View.VISIBLE
+        skeleton.visibility = View.GONE; results.visibility = View.GONE; title.visibility = View.GONE; typeChips.visibility = View.GONE
     }
 
     private fun showCards(header: String, all: List<MediaCard>) {
@@ -119,7 +165,9 @@ class SearchFragment : Fragment(), TabPage {
         renderTypeChips(if (filterable) kinds else emptyList())
         val cards = if (filterable && typeFilter != null) all.filter { it.type == typeFilter } else all
         title.text = header
-        results.adapter = MediaCardAdapter(cards,
+        title.visibility = View.VISIBLE; results.visibility = View.VISIBLE; results.alpha = 1f
+        skeleton.visibility = View.GONE; state.visibility = View.GONE
+        results.adapter = MediaCardAdapter(cards, twoLines = header == "Results", typeFirst = header == "Results",
             onLongClick = { _, c -> QuickActions.show(requireContext(), c) },
             onClick = { _, c ->
                 input.text?.toString()?.takeIf { it.isNotBlank() }?.let { LocalStore.addRecentSearch(it); renderRecent() }
@@ -144,16 +192,16 @@ class SearchFragment : Fragment(), TabPage {
                 }
                 textSize = 13f; gravity = Gravity.CENTER
                 setTextColor(0xE6FFFFFF.toInt())
-                setBackgroundResource(R.drawable.chip_bg); isSelected = t == typeFilter
-                setPadding((14 * dp).toInt(), 0, (14 * dp).toInt(), 0)
+                chipBackground(context.getDrawable(R.drawable.chip_bg)!!); isSelected = t == typeFilter
                 setOnClickListener { com.anees.novamobile.ui.common.Ui.tick(it); typeFilter = t; showCards(lastHeader, lastCards) }
-            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, (32 * dp).toInt()).apply { marginStart = (8 * dp).toInt() })
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, (48 * dp).toInt()).apply { marginStart = (8 * dp).toInt() })
         }
     }
 
     private fun renderRecent() {
         if (!::recent.isInitialized) return
         recent.removeAllViews()
+        showRecent()
         val dp = resources.displayMetrics.density
         LocalStore.recentSearches().forEach { q ->
             recent.addView(TextView(requireContext()).apply {
@@ -161,11 +209,15 @@ class SearchFragment : Fragment(), TabPage {
                 textSize = 13f
                 gravity = Gravity.CENTER
                 setTextColor(0xE6FFFFFF.toInt())
-                setBackgroundResource(R.drawable.chip_bg)
-                setPadding((14 * dp).toInt(), 0, (14 * dp).toInt(), 0)
+                chipBackground(context.getDrawable(R.drawable.chip_bg)!!)
                 setOnClickListener { input.setText(q); input.setSelection(q.length) }
-            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, (32 * dp).toInt()).apply { marginStart = (8 * dp).toInt() })
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, (48 * dp).toInt()).apply { marginStart = (8 * dp).toInt() })
         }
+    }
+
+    /** Only while the box is empty: over results they're noise. */
+    private fun showRecent() {
+        recentBox.visibility = if (input.text.isNullOrEmpty() && LocalStore.recentSearches().isNotEmpty()) View.VISIBLE else View.GONE
     }
 
     private fun imm() = requireContext().getSystemService(InputMethodManager::class.java)

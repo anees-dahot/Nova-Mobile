@@ -1,5 +1,6 @@
 package com.anees.novamobile
 
+import com.anees.novamobile.ui.home.chipBackground
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -57,10 +58,16 @@ class MainActivity : AppCompatActivity() {
     private val navItems = mutableListOf<View>()
     private val chipViews = mutableListOf<TextView>()
     private var current = -1
+    /** Back on a tab goes Home; off on Home itself, so the system's exit runs. */
+    private val backToHome = object : androidx.activity.OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() { switchTab(if (current in 1..3) HOME else homePage) }
+    }
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var topBar: View
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Added first = asked last: overlay pops and a tab's own selection mode come before this
+        onBackPressedDispatcher.addCallback(backToHome)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         topBar = findViewById(R.id.top_bar)
@@ -112,7 +119,8 @@ class MainActivity : AppCompatActivity() {
                 isClickable = true
                 setOnClickListener { com.anees.novamobile.ui.common.Ui.tick(it); switchTab(i) }
             }
-            chips.addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, (32 * dp).toInt()).apply { marginEnd = (8 * dp).toInt() })
+            chip.setPadding((16 * dp).toInt(), 0, (16 * dp).toInt(), 0)
+            chips.addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, (48 * dp).toInt()).apply { marginEnd = (8 * dp).toInt() })
             chipViews += chip
         }
 
@@ -122,7 +130,7 @@ class MainActivity : AppCompatActivity() {
         if (fresh) handlePlayIntent(intent)
         // Downloads: start the manager (restores the queue) and finish resolving any pending items
         com.anees.novamobile.download.NovaDownloads.manager(this)
-        handler.postDelayed({ com.anees.novamobile.download.DownloadStarter.resume(this) }, 3000)
+        handler.postDelayed({ com.anees.novamobile.download.DownloadStarter.resume(this); com.anees.novamobile.download.ResolveService.startIfNeeded(this) }, 3000)
         if (fresh && intent?.getStringExtra("open") == "downloads") handler.post { openDownloads() }
         if (fresh && intent?.getStringExtra("open") == "beam_send") handler.postDelayed({ openDownloads(); com.anees.novamobile.transfer.BeamUi.send(this) }, 600)
         if (fresh && BuildConfig.DEBUG) intent?.getStringExtra("beam_invite")?.let { inv -> handler.postDelayed({ openDownloads(); com.anees.novamobile.transfer.BeamUi.receiveText(this, inv) }, 600) }
@@ -151,6 +159,7 @@ class MainActivity : AppCompatActivity() {
         paintNav(tabOfPage(index))
         paintChips()
         current = index
+        backToHome.isEnabled = index != HOME
         // Search, Calendar and Downloads have their own large headers; the brand bar shows on Home and My List
         topBar.visibility = if (index == SEARCH || index == CALENDAR || index == DOWNLOADS) View.GONE else View.VISIBLE
         findViewById<View>(R.id.chips_scroll).visibility = if (index in 0..3) View.VISIBLE else View.GONE
@@ -176,10 +185,11 @@ class MainActivity : AppCompatActivity() {
         val dp = resources.displayMetrics.density
         chipViews.forEachIndexed { i, c ->
             val on = i == homePage
-            c.background = android.graphics.drawable.GradientDrawable().apply {
+            val pill = android.graphics.drawable.GradientDrawable().apply {
                 cornerRadius = 16 * dp
                 if (on) setColor(0xFFFFFFFF.toInt()) else { setColor(0x1FFFFFFF); setStroke((1 * dp).toInt(), 0x33FFFFFF) }
             }
+            c.chipBackground(pill, 16)
             c.setTextColor(if (on) 0xFF000000.toInt() else 0xE6FFFFFF.toInt())
         }
     }
@@ -262,7 +272,7 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             addView(TextView(context).apply {
                 id = 3; textSize = 14f; setTextColor(0xFF0A84FF.toInt()); typeface = android.graphics.Typeface.DEFAULT_BOLD
-                setPadding((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
+                setPadding((12 * dp).toInt(), 0, (12 * dp).toInt(), 0); gravity = Gravity.CENTER; minHeight = (48 * dp).toInt(); minWidth = (48 * dp).toInt()
             })
             this@MainActivity.findViewById<android.widget.FrameLayout>(android.R.id.content).addView(this,
                 android.widget.FrameLayout.LayoutParams(android.widget.FrameLayout.LayoutParams.MATCH_PARENT, android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
@@ -346,8 +356,15 @@ class MainActivity : AppCompatActivity() {
     fun openPerson(id: Int, name: String, photo: String?) =
         openOverlay(com.anees.novamobile.ui.person.PersonFragment.of(id, name, photo))
 
-    fun openBrowse(type: com.anees.novamobile.data.model.MediaType = com.anees.novamobile.data.model.MediaType.MOVIE, genre: Int? = null) =
-        openOverlay(com.anees.novamobile.ui.browse.BrowseFragment.of(type, genre))
+    fun openBrowse(type: com.anees.novamobile.data.model.MediaType = com.anees.novamobile.data.model.MediaType.MOVIE, genre: Int? = null,
+                   lang: String? = null, sort: String = "popularity.desc") =
+        openOverlay(com.anees.novamobile.ui.browse.BrowseFragment.of(type, genre, lang, sort))
+
+    fun openMyList(history: Boolean) {
+        switchTab(MY_LIST)
+        supportFragmentManager.executePendingTransactions()
+        (fragments[MY_LIST] as? WatchlistFragment)?.show(history)
+    }
 
     private fun openOverlay(f: Fragment) {
         supportFragmentManager.beginTransaction()
@@ -355,14 +372,5 @@ class MainActivity : AppCompatActivity() {
             .add(R.id.detail_container, f)
             .addToBackStack(null)
             .commit()
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        when {
-            supportFragmentManager.backStackEntryCount > 0 -> supportFragmentManager.popBackStack()
-            current != HOME -> switchTab(if (current in 1..3) HOME else homePage)
-            else -> @Suppress("DEPRECATION") super.onBackPressed()
-        }
     }
 }

@@ -63,12 +63,13 @@ class WebStreamSniffer(private val ctx: Context, private val host: FrameLayout) 
      * first real answer wins. The WebView waits [FAST_GRACE_MS] so pages HTTP can read never pay for it.
      */
     suspend fun sniff(embedUrl: String, timeoutMs: Long = 15_000): Sniffed? = withTimeoutOrNull(timeoutMs) {
+        val t0 = android.os.SystemClock.elapsedRealtime()
         if (!UniversalExtractor.worthTrying(embedUrl)) return@withTimeoutOrNull sniffWeb(embedUrl, timeoutMs)
         val ua = runCatching { android.webkit.WebSettings.getDefaultUserAgent(ctx) }.getOrDefault("Mozilla/5.0 (Linux; Android 14) Chrome/130 Mobile Safari/537.36")
         kotlinx.coroutines.coroutineScope {
             val fast = async { runCatching { UniversalExtractor.extract(embedUrl, ua) }.getOrNull() }
             withTimeoutOrNull(FAST_GRACE_MS) { fast.await() }?.let { return@coroutineScope it }
-            val web = async { sniffWeb(embedUrl, timeoutMs) }
+            val web = async { sniffWeb(embedUrl, (timeoutMs - (android.os.SystemClock.elapsedRealtime() - t0)).coerceAtLeast(1_000)) }
             // First non-null wins; a null from one side just leaves the other running
             val winner = kotlinx.coroutines.CompletableDeferred<Sniffed?>()
             val left = java.util.concurrent.atomic.AtomicInteger(2)
@@ -80,14 +81,16 @@ class WebStreamSniffer(private val ctx: Context, private val host: FrameLayout) 
         }
     }
 
-    private suspend fun sniffWeb(embedUrl: String, timeoutMs: Long): Sniffed? = try {
-        withTimeoutOrNull(timeoutMs) {
+    private suspend fun sniffWeb(embedUrl: String, timeoutMs: Long): Sniffed? { val caught = java.util.concurrent.atomic.AtomicReference<Sniffed?>(null)
+      return try {
+        // Time ran out in the second spent on subtitle names, with the stream itself already found: it still counts
+        withTimeoutOrNull((timeoutMs - CATCH_MS).coerceAtLeast(timeoutMs / 2)) {
             suspendCancellableCoroutine<Sniffed?> { cont ->
                 // Written from WebView IO threads, read on main: guarded / atomic
                 val subs = linkedSetOf<String>()
                 fun subList() = synchronized(subs) { subs.toList() }
                 var requests = 0
-                val hitRef = java.util.concurrent.atomic.AtomicReference<Sniffed?>(null)
+                val hitRef = caught
                 val embedHost = Uri.parse(embedUrl).host ?: ""
 
                 fun finish(value: Sniffed?) {
@@ -187,15 +190,16 @@ class WebStreamSniffer(private val ctx: Context, private val host: FrameLayout) 
 
                 cont.invokeOnCancellation {
                     main.removeCallbacks(tapper)
-                    Log.i(TAG, "timed out on $embedHost after $requests requests")
+                    Log.i(TAG, "${if (hitRef.get() != null) "time's up with the stream found" else "timed out"} on $embedHost after $requests requests")
                 }
                 Log.i(TAG, "sniffing $embedUrl")
                 wv.loadUrl(embedUrl)
             }
-        }
-    } finally {
+        } ?: caught.get()
+      } finally {
         // Also runs when a faster source wins the race and this search is cancelled
         release()
+      }
     }
 
     /**
@@ -277,6 +281,7 @@ class WebStreamSniffer(private val ctx: Context, private val host: FrameLayout) 
     companion object {
         private const val TAG = "NovaTV"
         private const val FAST_GRACE_MS = 1_200L
+        private const val CATCH_MS = 300L   // ends just before the callers' own limit, which would throw the find away
         /** What the page's player knows (JW Player, hls.js, video.js, plain <video>), as JSON. */
         private val PLAYER_INFO_JS = """(function(){try{var o={src:[],tr:[],at:[]};
 var jw=window.jwplayer&&jwplayer();if(jw&&jw.getPlaylist){var pl=jw.getPlaylist()||[];var it=pl[jw.getPlaylistIndex?jw.getPlaylistIndex():0]||pl[0]||{};
@@ -305,7 +310,9 @@ return JSON.stringify(o)}catch(e){return ''}})()"""
             "outbrain", "adcash", "hilltopads", "clickadu", "a-ads.com", "bidgear", "onclicka",
             "/__ads/", "/ads/", "adskeeper", "yandex", "disqus", "cloudflareinsights", "pushnotif", "push-"
         )
+        // Muted the moment it starts too: sound from a hidden page would take audio focus and pause the player
         private const val MUTE_JS =
+            "document.addEventListener('play',function(e){e.target.muted=true},true);" +
             "setInterval(function(){document.querySelectorAll('video,audio').forEach(function(v){v.muted=true;})},300);"
         private fun EMPTY() = WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
     }

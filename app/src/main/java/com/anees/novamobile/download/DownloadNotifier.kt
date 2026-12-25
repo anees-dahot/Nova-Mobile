@@ -53,7 +53,7 @@ object DownloadNotifier {
         Intent(ctx, MainActivity::class.java).putExtra("open", "downloads").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-    private fun action(ctx: Context, what: String, id: String, code: Int) = PendingIntent.getBroadcast(ctx, code,
+    internal fun action(ctx: Context, what: String, id: String, code: Int) = PendingIntent.getBroadcast(ctx, code,
         Intent(ctx, DownloadActionReceiver::class.java).setAction(what).putExtra("id", id),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
@@ -159,7 +159,10 @@ class DownloadActionReceiver : BroadcastReceiver() {
                 DownloadNotifier.cancel(ctx, ("fail:$id").hashCode())
                 val d = NovaDownloads.get(ctx, id)
                 // From a notification the app may be in the background: start the service in the foreground
-                if (d != null) { LocalStore.setDlAttempts(id, 0); runCatching { DownloadService.sendAddDownload(ctx, NovaDownloadService::class.java, d.request, true) } }
+                if (d != null) {
+                    NovaDownloads.freshStart(id)
+                    runCatching { DownloadService.sendAddDownload(ctx, NovaDownloadService::class.java, d.request, true) }.onFailure { NovaDownloads.retry(ctx, d) }
+                }
                 else LocalStore.unresolved().firstOrNull { DownloadMeta.id(it.card, it.season, it.episode) == id }?.let { item ->
                     LocalStore.saveUnresolved(LocalStore.unresolved() - item)
                     DownloadStarter.enqueue(ctx, listOf(item))
@@ -173,6 +176,7 @@ class DownloadActionReceiver : BroadcastReceiver() {
             }
             DELETE -> {
                 DownloadNotifier.cancel(ctx, id.hashCode())
+                DownloadStarter.cancel(id)
                 NovaDownloads.get(ctx, id)?.let { NovaDownloads.deleteSubtitles(it) }
                 NovaDownloads.manager(ctx).removeDownload(id)
             }

@@ -309,7 +309,11 @@ object VegamoviesSource {
             else -> null
         }?.takeIf { looksPlayable(it) }
         var primary: Pair<Cand, String>? = null
-        for (c in cands.take(MAX_ATTEMPTS)) { val u = fileOf(c) ?: continue; primary = c to u; break }
+        // Each on its own clock: a link that errors or hangs must not use up the whole search, the next one is tried
+        for (c in cands.take(MAX_ATTEMPTS)) {
+            val u = withTimeoutOrNull(com.anees.novamobile.data.api.NetPace.scale(ATTEMPT_BUDGET_MS)) { runCatching { fileOf(c) }.getOrNull() } ?: continue
+            primary = c to u; break
+        }
         val (pc, pu) = primary ?: return@coroutineScope null
         fun heightOf(c: Cand) = LinkNaming.qualityInt(c.heading).takeIf { it > 0 } ?: ReleaseInfo.height(c.heading) ?: 0
         fun metaOf(c: Cand) = (ReleaseInfo.parse(c.heading) ?: StreamMeta()).copy(server = c.kind.ifBlank { null })
@@ -325,4 +329,5 @@ object VegamoviesSource {
     }
 
     private const val EXTRA_BUDGET_MS = 6_000L
+    private const val ATTEMPT_BUDGET_MS = 10_000L
 }

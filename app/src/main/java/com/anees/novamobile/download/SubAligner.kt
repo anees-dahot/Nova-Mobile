@@ -73,13 +73,18 @@ object SubAligner {
     fun due(ctx: Context, id: String) = !done(ctx, id) && System.currentTimeMillis() - prefs(ctx).getLong("$id:tried", 0) > RETRY_MS
     private const val RETRY_MS = 6 * 3_600_000L
 
+    private val matching = java.util.concurrent.atomic.AtomicInteger()
+    /** Finished downloads are having their subtitles matched (keeps [ResolveService] up, so the phone copy follows). */
+    val busy get() = matching.get() > 0
+
     /** After a download finishes: match its subtitles in the background. */
     @OptIn(DelicateCoroutinesApi::class)
     fun enqueue(ctx: Context, id: String, then: (changed: Boolean) -> Unit = {}) {
         val app = ctx.applicationContext
+        matching.incrementAndGet()
         GlobalScope.launch(Dispatchers.IO) {
             val changed = runCatching { withTimeoutOrNull(20 * 60_000L) { ensure(app, id) }?.outcome == Outcome.CHANGED }.onFailure { Log.w(TAG, "subtitle match $id failed", it) }.getOrDefault(false)
-            withContext(Dispatchers.Main) { then(changed) }
+            withContext(Dispatchers.Main) { try { then(changed) } finally { matching.decrementAndGet() } }
         }
     }
 

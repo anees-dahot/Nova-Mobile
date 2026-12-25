@@ -82,7 +82,7 @@
 
     <!-- Skip intro / credits -->
     <Button android:id="@+id/btn_skip"
-        android:layout_width="wrap_content" android:layout_height="44dp"
+        android:layout_width="wrap_content" android:layout_height="48dp"
         android:layout_gravity="bottom|end" android:layout_marginEnd="24dp" android:layout_marginBottom="104dp"
         android:background="@drawable/btn_overlay" android:paddingStart="22dp" android:paddingEnd="22dp"
         android:textAllCaps="false" android:textColor="@color/btn_overlay_text"
@@ -108,7 +108,7 @@
         </LinearLayout>
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
             android:orientation="horizontal" android:layout_marginTop="10dp">
-            <FrameLayout android:id="@+id/next_play" android:layout_width="0dp" android:layout_weight="1" android:layout_height="40dp"
+            <FrameLayout android:id="@+id/next_play" android:layout_width="0dp" android:layout_weight="1" android:layout_height="48dp"
                 android:background="@drawable/btn_primary" android:clickable="true" android:focusable="true">
                 <ProgressBar android:id="@+id/next_countdown" style="@android:style/Widget.ProgressBar.Horizontal"
                     android:layout_width="match_parent" android:layout_height="match_parent" android:max="1000"
@@ -118,7 +118,7 @@
                     android:drawableTint="#FF000000" android:text="Play" android:textColor="#FF000000"
                     android:textSize="14sp" android:fontFamily="sans-serif-medium"/>
             </FrameLayout>
-            <TextView android:id="@+id/next_dismiss" android:layout_width="wrap_content" android:layout_height="40dp"
+            <TextView android:id="@+id/next_dismiss" android:layout_width="wrap_content" android:layout_height="48dp"
                 android:layout_marginStart="8dp" android:gravity="center" android:paddingStart="14dp" android:paddingEnd="14dp"
                 android:background="@drawable/player_chip" android:text="Watch credits"
                 android:textColor="@color/nova_white" android:textSize="13sp"/>
@@ -149,7 +149,7 @@
         <ImageView android:importantForAccessibility="no" android:id="@+id/loading_backdrop"
             android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="centerCrop"/>
         <View android:layout_width="match_parent" android:layout_height="match_parent" android:background="@drawable/scrim"/>
-        <ImageButton android:id="@+id/loading_close" android:layout_width="44dp" android:layout_height="44dp"
+        <ImageButton android:id="@+id/loading_close" android:layout_width="48dp" android:layout_height="48dp"
             android:layout_margin="12dp" android:background="?android:attr/selectableItemBackgroundBorderless"
             android:src="@drawable/ic_back" android:contentDescription="Close"/>
         <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
@@ -170,14 +170,14 @@
             <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
                 android:orientation="horizontal" android:layout_marginTop="18dp">
                 <Button android:id="@+id/btn_retry"
-                    android:layout_width="wrap_content" android:layout_height="44dp"
+                    android:layout_width="wrap_content" android:layout_height="48dp"
                     android:background="@drawable/btn_overlay" android:text="Retry"
                     android:drawableStart="@drawable/ic_retry" android:drawablePadding="8dp" android:drawableTint="@color/nova_white"
                     android:paddingStart="22dp" android:paddingEnd="26dp"
                     android:textAllCaps="false" android:textColor="@color/btn_overlay_text"
                     android:textSize="15sp" android:fontFamily="sans-serif-medium" android:visibility="gone"/>
                 <Button android:id="@+id/btn_pick_source"
-                    android:layout_width="wrap_content" android:layout_height="44dp" android:layout_marginStart="10dp"
+                    android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="10dp"
                     android:background="@drawable/btn_overlay" android:text="Choose source"
                     android:paddingStart="22dp" android:paddingEnd="22dp"
                     android:textAllCaps="false" android:textColor="@color/btn_overlay_text"

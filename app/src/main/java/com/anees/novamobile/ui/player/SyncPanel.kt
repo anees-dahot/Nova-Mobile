@@ -25,7 +25,7 @@ object SyncPanel {
     fun label(ms: Long) = "%+.3f s".format(java.util.Locale.US, ms / 1000.0)
 
     fun show(ctx: Context, title: String, note: String, cur: Long, limitMs: Long, onChange: (Long) -> Long,
-             heardNow: (() -> Long?)? = null): Dialog {
+             heardNow: (() -> Long?)? = null, pickLine: (((Long) -> Unit) -> Unit)? = null): Dialog {
         var value = cur
         val dialog = Dialog(ctx, android.R.style.Theme_Translucent_NoTitleBar_Fullscreen)
         dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
@@ -75,6 +75,8 @@ object SyncPanel {
                 addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(3.dp, 3.dp, 3.dp, 3.dp) })
                 btn("Apply", accent = true, grow = false) { commit() }.let { (v, lp) -> v.setPadding(20.dp, 12.dp, 20.dp, 12.dp); addView(v, lp) }
             })
+            pickLine?.let { pick -> btn("Pick the line you hear") { pick { set(it) } }.let { (v, lp) ->
+                v.minHeight = 48.dp; lp.width = ViewGroup.LayoutParams.MATCH_PARENT; lp.weight = 0f; addView(v, lp) } }
             addView(LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 btn("Reset") { set(0) }.let { (v, lp) -> addView(v, lp) }

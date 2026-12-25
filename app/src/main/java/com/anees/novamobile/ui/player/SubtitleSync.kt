@@ -88,6 +88,19 @@ class SubtitleSync(private val overlay: SubtitleView, private val playerSubs: ()
     /** Starts reading the selected subtitle's file, so [offsetForNow] has cues even before any offset is set. */
     fun preload() { selectedFile()?.let { if (it.first != loadedKey) load(it.first, it.second) } }
 
+    /** True when the selected subtitle is a file, so its lines can be listed. */
+    fun hasFile(): Boolean = selectedFile() != null
+
+    /** Lines of the selected subtitle file, by their unshifted start; null while it's still being read. */
+    fun lines(): List<LinePick.Line>? {
+        val sel = selectedFile() ?: return null
+        if (sel.first != loadedKey) load(sel.first, sel.second)
+        return fileCues?.mapNotNull { c ->
+            val text = c.cues.mapNotNull { it.text?.toString() }.joinToString(" ").replace('\n', ' ').trim()
+            if (text.isEmpty()) null else LinePick.Line(c.startTimeUs / 1000, text)
+        }
+    }
+
     private fun selectedFormat(): androidx.media3.common.Format? {
         val p = player ?: return null
         if (p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) return null

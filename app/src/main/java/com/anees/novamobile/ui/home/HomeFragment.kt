@@ -81,12 +81,21 @@ class HomeFragment : Fragment(), RowCallbacks, TabPage {
         viewModel.homeData.observe(viewLifecycleOwner) { render() }
         viewModel.genreRows.observe(viewLifecycleOwner) { if (tabIndex == 1 || tabIndex == 2) render() }
         viewModel.trending.observe(viewLifecycleOwner) { if (tabIndex == 0) render() }
+        parentFragmentManager.addOnBackStackChangedListener(overlayListener)
         viewModel.load()
         if (tabIndex == 1) viewModel.loadGenres(MediaType.MOVIE)
         if (tabIndex == 2) viewModel.loadGenres(MediaType.SERIES)
     }
 
-    override fun onDestroyView() { heroView = null; super.onDestroyView() }
+    override fun onDestroyView() {
+        parentFragmentManager.removeOnBackStackChangedListener(overlayListener)
+        heroView = null; super.onDestroyView()
+    }
+
+    // Detail opens on top without pausing Home: refresh Continue Watching / My List when it closes
+    private val overlayListener = androidx.fragment.app.FragmentManager.OnBackStackChangedListener {
+        if (!isHidden && parentFragmentManager.backStackEntryCount == 0) render()
+    }
 
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
@@ -132,15 +141,15 @@ class HomeFragment : Fragment(), RowCallbacks, TabPage {
         if (featured.isNotEmpty() || heroCard != null) items += HomeItem.Hero
         if (tabIndex == 0) {
             val history = LocalStore.history()
-            if (history.isNotEmpty()) items += HomeItem.Row("cw", "Continue Watching", history.map { it.card }, wide = true,
+            if (history.isNotEmpty()) items += HomeItem.Row("cw", "Continue Watching", history.map { it.card }, wide = true, more = SeeAll(tab = SeeAll.MY_LIST, history = true),
                 progress = history.map { it.progress },
                 subtitles = history.map { h -> if (h.card.type == MediaType.MOVIE) "${((h.durationMs - h.positionMs) / 60_000).coerceAtLeast(1)} min left" else "S${h.season} · E${h.episode}" })
-            val list = LocalStore.watchlist()
-            if (list.isNotEmpty()) items += HomeItem.Row("mylist", "My List", list)
             downloadsRow()?.let { row ->
-                // Offline: downloads are what can play, so they go first
+                // Offline: downloads are what can play, so they go before Continue Watching
                 if (offline() || content.isEmpty()) items.add(if (items.firstOrNull() == HomeItem.Hero) 1 else 0, row) else items += row
             }
+            val list = LocalStore.watchlist()
+            if (list.isNotEmpty()) items += HomeItem.Row("mylist", "My List", list, more = SeeAll(tab = SeeAll.MY_LIST))
             viewModel.trending.value?.take(10)?.takeIf { it.size >= 5 }?.let { items += HomeItem.Row("top10", "Top 10 Today", it, ranked = true) }
         }
         val genreType = when (tabIndex) { 1 -> MediaType.MOVIE; 2 -> MediaType.SERIES; else -> null }
@@ -150,7 +159,8 @@ class HomeFragment : Fragment(), RowCallbacks, TabPage {
             else -> emptyList()
         }.toMap()
         content.forEach { (title, cards) ->
-            items += HomeItem.Row(title, title, cards, browse = genreType?.let { t -> genreIds[title]?.let { t to it } })
+            val genre = genreType?.let { t -> genreIds[title]?.let { SeeAll(type = t, genre = it) } }
+            items += HomeItem.Row(title, title, cards, more = genre ?: SeeAll.of(title, tabIndex))
         }
         if (items.isEmpty()) { showLoadFailed(); return }  // data came back empty: say so instead of endless skeletons
         // No banner (offline): first row would sit under the top bar
@@ -176,7 +186,7 @@ class HomeFragment : Fragment(), RowCallbacks, TabPage {
             .mapNotNull { com.anees.novamobile.download.DownloadMeta.of(it) }
         if (done.isEmpty()) return null
         val groups = done.groupBy { "${it.card.type}:${it.card.id}" }.values.sortedByDescending { g -> g.maxOf { it.createdAt } }
-        return HomeItem.Row("downloads", "Downloads", groups.map { it.first().card },
+        return HomeItem.Row("downloads", "Downloads", groups.map { it.first().card }, more = SeeAll(tab = SeeAll.DOWNLOADS),
             subtitles = groups.map { g -> if (g.first().card.type == MediaType.MOVIE) "Downloaded" else "${g.size} episode${if (g.size > 1) "s" else ""}" })
     }
 
@@ -213,8 +223,13 @@ class HomeFragment : Fragment(), RowCallbacks, TabPage {
     }
 
     override fun onRowMore(row: HomeItem.Row) {
-        val (type, genre) = row.browse ?: return
-        (activity as? MainActivity)?.openBrowse(type, genre)
+        val more = row.more ?: return
+        val main = activity as? MainActivity ?: return
+        when (more.tab) {
+            null -> main.openBrowse(more.type, more.genre, more.lang, more.sort)
+            SeeAll.MY_LIST -> main.openMyList(more.history)
+            else -> main.switchTab(more.tab)
+        }
     }
 
     override fun onCardLongClick(row: HomeItem.Row, index: Int, card: MediaCard) =
@@ -234,7 +249,7 @@ class HomeFragment : Fragment(), RowCallbacks, TabPage {
                 }
             }
         }
-        view.findViewById<Button>(R.id.btn_info).setOnClickListener { heroCard?.let { (activity as? MainActivity)?.openDetail(it) } }
+        view.findViewById<View>(R.id.btn_info).setOnClickListener { heroCard?.let { (activity as? MainActivity)?.openDetail(it) } }
         view.findViewById<View>(R.id.hero_root).setOnClickListener { heroCard?.let { (activity as? MainActivity)?.openDetail(it) } }
         view.findViewById<Button>(R.id.btn_watchlist).setOnClickListener {
             heroCard?.let { LocalStore.toggleWatchlist(it); updateHero(it); render() }
@@ -262,7 +277,11 @@ class HomeFragment : Fragment(), RowCallbacks, TabPage {
         v.findViewById<Button>(R.id.btn_play).apply {
             text = com.anees.novamobile.ui.common.Ui.iconText(context, R.drawable.ic_play, if (LocalStore.historyFor(card) != null) "Resume" else "Play", currentTextColor)
         }
-        v.findViewById<Button>(R.id.btn_watchlist).text = if (LocalStore.inWatchlist(card)) "✓  My List" else "+  My List"
+        v.findViewById<Button>(R.id.btn_watchlist).apply {
+            val saved = LocalStore.inWatchlist(card)
+            text = com.anees.novamobile.ui.common.Ui.iconText(context, if (saved) R.drawable.ic_check else R.drawable.ic_add, "My List", currentTextColor)
+            contentDescription = if (saved) "In My List, remove" else "Add to My List"
+        }
     }
 
     /** Rotate the featured hero every 8s. */

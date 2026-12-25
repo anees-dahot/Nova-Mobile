@@ -1,5 +1,7 @@
 package com.anees.novamobile.ui.home
 
+import com.anees.novamobile.ui.common.Parts
+import com.anees.novamobile.ui.common.dp
 import android.graphics.Outline
 import android.view.LayoutInflater
 import android.view.View
@@ -26,6 +28,10 @@ class MediaCardAdapter(
     private val ranked: Boolean = false,
     private val onFocus: (MediaCard) -> Unit = {},
     private val onLongClick: ((Int, MediaCard) -> Unit)? = null,
+    /** Grids of search / browse results: two title lines tell long names apart. */
+    private val twoLines: Boolean = false,
+    /** Mixed results: say what each one is first. */
+    private val typeFirst: Boolean = false,
     private val onClick: (Int, MediaCard) -> Unit
 ) : RecyclerView.Adapter<MediaCardAdapter.VH>() {
 
@@ -38,6 +44,8 @@ class MediaCardAdapter(
         val bar: ProgressBar = view.findViewById(R.id.card_progress)
         val lang: TextView = view.findViewById(R.id.card_lang)
         val rank: TextView = view.findViewById(R.id.card_rank)
+        val fallback: TextView = view.findViewById(R.id.card_fallback)
+        internal val posterState = PosterFallback(fallback)
 
         init {
             val radius = 10f * view.resources.displayMetrics.density
@@ -62,21 +70,25 @@ class MediaCardAdapter(
 
     override fun getItemViewType(position: Int) = if (wide) 1 else 0
 
-    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
-        VH(LayoutInflater.from(parent.context).inflate(if (viewType == 1) R.layout.card_wide else R.layout.card_media, parent, false))
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+        val view = LayoutInflater.from(parent.context).inflate(if (viewType == 1) R.layout.card_wide else R.layout.card_media, parent, false)
+        // In a grid the card fills its column; half the 10dp gap on each side
+        if ((parent as? RecyclerView)?.layoutManager is androidx.recyclerview.widget.GridLayoutManager)
+            (view.layoutParams as ViewGroup.MarginLayoutParams).apply { width = ViewGroup.LayoutParams.MATCH_PARENT; marginStart = 5.dp; marginEnd = 5.dp }
+        return VH(view).also { if (twoLines) { it.title.maxLines = 2; it.meta.maxLines = 2 } }
+    }
 
     override fun getItemCount() = items.size
 
     override fun onBindViewHolder(holder: VH, position: Int) {
         val card = items[position]
         // No crossfade on posters: fades cost extra frames while scrolling on this box
-        holder.poster.load(if (wide) card.backdropUrl ?: card.posterUrl else card.posterUrl) { crossfade(false) }
+        holder.fallback.text = card.title
+        holder.poster.load(if (wide) card.backdropUrl ?: card.posterUrl else card.posterUrl) { crossfade(false); listener(holder.posterState) }
         holder.title.text = card.title
         holder.title.alpha = 0.9f
-        holder.meta.text = subtitles?.getOrNull(position) ?: buildString {
-            if (card.year.isNotEmpty()) append(card.year)
-            if (card.rating > 0) append("  ★ ${"%.1f".format(card.rating)}")
-        }
+        holder.meta.text = subtitles?.getOrNull(position) ?: cardMeta(card.year, card.rating, if (!typeFirst) null else
+            when (card.type) { MediaType.MOVIE -> "Movie"; MediaType.SERIES -> "Series"; MediaType.ANIME -> "Anime" })
         holder.itemView.contentDescription = listOfNotNull(
             card.title,
             when (card.type) { MediaType.MOVIE -> "Movie"; MediaType.SERIES -> "Series"; MediaType.ANIME -> "Anime" },
@@ -109,17 +121,20 @@ private fun isNew(date: String?): Boolean {
     }.getOrDefault(false)
 }
 
-/** Columns that fit 132dp cards (+16dp gap) in the given width (dp). */
-internal fun android.content.Context.posterColumns(sidePaddingDp: Int = 24): Int {
+/** Columns of at least 112dp between the 16dp edges, 10dp apart. */
+internal fun android.content.Context.posterColumns(): Int {
     val dm = resources.displayMetrics
-    return ((dm.widthPixels / dm.density - sidePaddingDp) / 122f).toInt().coerceAtLeast(3)
+    return ((dm.widthPixels / dm.density - 22) / 122f).toInt().coerceAtLeast(3)
 }
 
-/** Poster grid: as many columns as fit, with air between rows so one row's caption doesn't touch the next poster. */
+/** Poster grid: columns line up with the 16dp screen edges, with air between rows so captions don't touch the next poster. */
 internal fun RecyclerView.posterGrid(): Int {
     val columns = context.posterColumns()
     layoutManager = androidx.recyclerview.widget.GridLayoutManager(context, columns)
-    val gap = (18 * resources.displayMetrics.density).toInt()
+    val side = (Parts.EDGE - 5).dp   // each card adds the other 5dp
+    setPadding(side, paddingTop, side, paddingBottom)
+    clipToPadding = false
+    val gap = 18.dp
     addItemDecoration(object : RecyclerView.ItemDecoration() {
         override fun getItemOffsets(out: android.graphics.Rect, v: View, parent: RecyclerView, state: RecyclerView.State) { out.bottom = gap }
     })

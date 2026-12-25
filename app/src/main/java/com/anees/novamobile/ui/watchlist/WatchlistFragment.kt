@@ -1,5 +1,8 @@
 package com.anees.novamobile.ui.watchlist
 
+import com.anees.novamobile.ui.home.chipBackground
+import com.anees.novamobile.ui.home.loadThumb
+import com.anees.novamobile.ui.common.Parts
 import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -32,8 +35,19 @@ class WatchlistFragment : Fragment(), com.anees.novamobile.ui.common.TabPage {
     override fun onCreateView(i: LayoutInflater, c: ViewGroup?, s: Bundle?): View =
         i.inflate(R.layout.fragment_watchlist, c, false)
 
+    // Detail opens on top without pausing this page: redraw when it closes (same frame, so no scroll jump)
+    private val overlayListener = androidx.fragment.app.FragmentManager.OnBackStackChangedListener {
+        if (!isHidden && parentFragmentManager.backStackEntryCount == 0) render()
+    }
+
+    override fun onViewCreated(view: View, s: Bundle?) { parentFragmentManager.addOnBackStackChangedListener(overlayListener) }
+    override fun onDestroyView() { parentFragmentManager.removeOnBackStackChangedListener(overlayListener); super.onDestroyView() }
+
     override fun onResume() { super.onResume(); if (!isHidden) render() }
     override fun onHiddenChanged(hidden: Boolean) { super.onHiddenChanged(hidden); if (!hidden) render() }
+
+    /** Home's row chevrons: open on Saved or History. */
+    fun show(history: Boolean) { tab = if (history) 1 else 0; filter = null; render() }
 
     private fun render() {
         val root = view ?: return
@@ -50,7 +64,7 @@ class WatchlistFragment : Fragment(), com.anees.novamobile.ui.common.TabPage {
             setPadding(px(16), 0, px(16), px(12))
         })
         rows.addView(segmented(listOf("Saved", "History"), tab) { tab = it; render() },
-            LinearLayout.LayoutParams(-1, px(34)).apply { setMargins(px(16), 0, px(16), px(14)) })
+            LinearLayout.LayoutParams(-1, px(48)).apply { setMargins(px(16), 0, px(16), px(6)) })
 
         if (tab == 0) savedTab(rows, saved) else historyTab(rows, history)
     }
@@ -69,15 +83,15 @@ class WatchlistFragment : Fragment(), com.anees.novamobile.ui.common.TabPage {
                 (listOf<MediaType?>(null) + types).forEach { t ->
                     val count = if (t == null) all.size else all.count { it.type == t }
                     addView(chip("${label(t)}  $count", filter == t) { filter = t; render() },
-                        LinearLayout.LayoutParams(-2, px(32)).apply { marginEnd = px(8) })
+                        LinearLayout.LayoutParams(-2, px(48)).apply { marginEnd = px(8) })
                 }
             })
         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(6) })
         val cards = all.filter { filter == null || it.type == filter }.reversed()   // newest first
         rows.addView(RecyclerView(ctx).apply {
             posterGrid()
-            isNestedScrollingEnabled = false; itemAnimator = null; clipToPadding = false
-            setPadding(px(10), px(4), px(10), px(8))
+            isNestedScrollingEnabled = false; itemAnimator = null
+            setPadding(paddingLeft, px(4), paddingRight, px(8))
             adapter = MediaCardAdapter(cards, null, null,
                 onLongClick = { _, c -> com.anees.novamobile.ui.common.QuickActions.show(requireContext(), c) { render() } },
                 onClick = { _, c -> (activity as? MainActivity)?.openDetail(c) })
@@ -97,7 +111,8 @@ class WatchlistFragment : Fragment(), com.anees.novamobile.ui.common.TabPage {
             addView(TextView(ctx).apply { text = "${history.size} titles"; textSize = 13f; setTextColor(0x99FFFFFF.toInt()) },
                 LinearLayout.LayoutParams(0, -2, 1f))
             addView(TextView(ctx).apply {
-                text = "Clear"; textSize = 15f; setTextColor(0xFF0A84FF.toInt()); setPadding(px(10), px(6), px(10), px(6))
+                text = "Clear"; textSize = 15f; setTextColor(0xFF0A84FF.toInt()); setPadding(px(10), 0, px(10), 0)
+                gravity = Gravity.CENTER; minHeight = px(48); contentDescription = "Clear watch history"
                 pressFeedback(this)
                 setOnClickListener {
                     ActionSheet.show(ctx, "Clear watch history?", listOf(
@@ -123,7 +138,7 @@ class WatchlistFragment : Fragment(), com.anees.novamobile.ui.common.TabPage {
             clipToOutline = true; setBackgroundColor(0xFF1C1C1E.toInt())
             addView(ImageView(ctx).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
-                load(h.card.backdropUrl ?: h.card.posterUrl) { crossfade(false) }
+                loadThumb(h.card.backdropUrl ?: h.card.posterUrl)
             }, FrameLayout.LayoutParams(-1, -1))
             if (h.progress > 0.01f) {
                 addView(View(ctx).apply { setBackgroundColor(0x55FFFFFF) }, FrameLayout.LayoutParams(-1, px(3), Gravity.BOTTOM))
@@ -154,7 +169,7 @@ class WatchlistFragment : Fragment(), com.anees.novamobile.ui.common.TabPage {
             })
         }, LinearLayout.LayoutParams(0, -2, 1f))
         row.addView(ImageView(ctx).apply {
-            setImageResource(android.R.drawable.ic_media_play); alpha = 0.8f
+            setImageResource(R.drawable.ic_play); alpha = 0.8f; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             setPadding(px(8), px(8), px(8), px(8))
         }, LinearLayout.LayoutParams(px(40), px(40)))
         pressFeedback(row)
@@ -175,14 +190,13 @@ class WatchlistFragment : Fragment(), com.anees.novamobile.ui.common.TabPage {
     private fun segmented(labels: List<String>, selected: Int, onPick: (Int) -> Unit): View {
         val ctx = requireContext()
         return LinearLayout(ctx).apply {
-            background = round(0xFF1C1C1E.toInt(), 9f); setPadding(px(2), px(2), px(2), px(2))
+            chipBackground(round(0xFF1C1C1E.toInt(), 9f), 2, 7)
             labels.forEachIndexed { i, l ->
                 addView(TextView(ctx).apply {
                     text = l; gravity = Gravity.CENTER; textSize = 14f
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                     setTextColor(if (i == selected) 0xFFFFFFFF.toInt() else 0x99FFFFFF.toInt())
-                    background = if (i == selected) round(0xFF3A3A3C.toInt(), 7f) else null
-                    elevation = if (i == selected) 2 * dp else 0f
+                    if (i == selected) chipBackground(round(0xFF3A3A3C.toInt(), 7f), 0, 9)
                     setOnClickListener { if (i != selected) onPick(i) }
                 }, LinearLayout.LayoutParams(0, -1, 1f))
             }
@@ -190,29 +204,14 @@ class WatchlistFragment : Fragment(), com.anees.novamobile.ui.common.TabPage {
     }
 
     private fun chip(text: String, on: Boolean, click: () -> Unit) = TextView(requireContext()).apply {
-        this.text = text; gravity = Gravity.CENTER; textSize = 14f; setPadding(px(14), 0, px(14), 0)
+        this.text = text; gravity = Gravity.CENTER; textSize = 14f
         setTextColor(if (on) 0xFF000000.toInt() else 0xFFFFFFFF.toInt())
-        background = round(if (on) 0xFFFFFFFF.toInt() else 0xFF2C2C2E.toInt(), 16f)
+        chipBackground(round(if (on) 0xFFFFFFFF.toInt() else 0xFF2C2C2E.toInt(), 16f)); isSelected = on
         pressFeedback(this); setOnClickListener { click() }
     }
 
     private fun empty(rows: LinearLayout, icon: Int, title: String, body: String) {
-        val ctx = requireContext()
-        rows.addView(LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(px(40), px(80), px(40), 0)
-            addView(ImageView(ctx).apply { setImageResource(icon); alpha = 0.35f }, LinearLayout.LayoutParams(px(52), px(52)))
-            addView(TextView(ctx).apply {
-                text = title; textSize = 20f; setTextColor(0xFFFFFFFF.toInt()); typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER; setPadding(0, px(14), 0, px(6))
-            })
-            addView(TextView(ctx).apply { text = body; textSize = 15f; setTextColor(0x99FFFFFF.toInt()); gravity = Gravity.CENTER })
-            addView(TextView(ctx).apply {
-                text = "Browse"; textSize = 15f; setTextColor(0xFF000000.toInt()); typeface = Typeface.DEFAULT_BOLD
-                background = round(0xFFFFFFFF.toInt(), 20f); setPadding(px(24), px(10), px(24), px(10))
-                pressFeedback(this); setOnClickListener { (activity as? MainActivity)?.switchTab(0) }
-            }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(20) })
-        })
+        rows.addView(Parts.empty(requireContext(), icon, title, body, "Browse") { (activity as? MainActivity)?.switchTab(0) })
     }
 
     private fun round(color: Int, r: Float) = GradientDrawable().apply { setColor(color); cornerRadius = r * dp }

@@ -27,6 +27,8 @@ object StreamExtractor {
                         val page: (suspend (Target) -> String?)? = null) {
         /** A fixed embed page (prefetchable); page and resolver sources aren't. */
         val isEmbed get() = resolver == null && page == null
+        /** [timeoutMs], longer while this connection is slow to open links to such sites. */
+        val budgetMs get() = com.anees.novamobile.data.api.NetPace.scale(timeoutMs)
     }
 
     /** What to ask providers for: a TMDB id (movie or tv episode) plus the title, so
@@ -69,15 +71,15 @@ object StreamExtractor {
     val RESOLVERS = listOf(
         // HDHub4u: huge Hindi + Hollywood catalogue, 480p→4K with sizes (exact IMDb match), direct files via HubCloud
         Provider("HDHub4u", { "hdhub4u://movie/$it" }, { id, s, e -> "hdhub4u://tv/$id/$s/$e" },
-            timeoutMs = 30_000, multiAudio = true,
+            timeoutMs = 40_000, multiAudio = true,
             resolver = { t -> com.anees.novamobile.data.sources.hub.HubSources.hdHub4u(t) }),
         // MoviesDrive: IMDb-exact, 480p→4K with sizes, direct files via HubCloud
         Provider("MoviesDrive", { "moviesdrive://movie/$it" }, { id, s, e -> "moviesdrive://tv/$id/$s/$e" },
-            timeoutMs = 30_000, multiAudio = true,
+            timeoutMs = 40_000, multiAudio = true,
             resolver = { t -> com.anees.novamobile.data.sources.hub.HubSources.moviesDrive(t) }),
         // 4KHDHub: real releases (WEB-DL/BluRay/REMUX, x265 10-bit, DV/HDR, Hindi+English), direct MKVs via HubCloud
         Provider("4KHDHub", { "4khdhub://movie/$it" }, { id, s, e -> "4khdhub://tv/$id/$s/$e" },
-            timeoutMs = 30_000, multiAudio = true,
+            timeoutMs = 40_000, multiAudio = true,
             resolver = { t -> com.anees.novamobile.data.sources.hub.HubSources.fourKHdHub(t) }),
         // VixSrc over HTTP (API → embed → token-signed master): tagged audio languages, many subtitles, 1080p
         Provider("VixSrc", { "vixsrc://movie/$it" }, { id, s, e -> "vixsrc://tv/$id/$s/$e" },
@@ -89,9 +91,10 @@ object StreamExtractor {
             timeoutMs = 30_000,
             resolver = { t -> com.anees.novamobile.data.sources.vegamovies.VegamoviesSource.resolve(t) }),
         // IndStream JSON APIs (Nov 2026: all three answered Inception + GoT S1E1 with playable links)
-        Provider("NetMirror", { "netmirror://movie/$it" }, { id, s, e -> "netmirror://tv/$id/$s/$e" },
-            timeoutMs = 20_000, multiAudio = true,
-            resolver = { t -> com.anees.novamobile.data.sources.indstream.IndStreamSources.netmirror(t) }),
+        // Off (Dec 2026): net78.cc no longer exists (NXDOMAIN) and nothing the app uses points to a new domain
+        // Provider("NetMirror", { "netmirror://movie/$it" }, { id, s, e -> "netmirror://tv/$id/$s/$e" },
+        //     timeoutMs = 20_000, multiAudio = true,
+        //     resolver = { t -> com.anees.novamobile.data.sources.indstream.IndStreamSources.netmirror(t) }),
         Provider("VaPlayer", { "vaplayer://movie/$it" }, { id, s, e -> "vaplayer://tv/$id/$s/$e" },
             timeoutMs = 20_000,
             resolver = { t -> com.anees.novamobile.data.sources.indstream.IndStreamSources.vaplayer(t) }),

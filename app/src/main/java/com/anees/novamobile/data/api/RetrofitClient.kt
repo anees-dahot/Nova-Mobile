@@ -19,6 +19,7 @@ object RetrofitClient {
         .connectionPool(okhttp3.ConnectionPool(24, 5, TimeUnit.MINUTES))
         .dns(FastDns)
         .addInterceptor(BlockRetry)
+        .eventListenerFactory(NetPace.listener)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()

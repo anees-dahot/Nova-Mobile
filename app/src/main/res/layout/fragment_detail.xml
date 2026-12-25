@@ -3,7 +3,7 @@
     android:layout_width="match_parent" android:layout_height="match_parent"
     android:background="@color/nova_black" android:clickable="true">
 
-    <androidx.core.widget.NestedScrollView android:layout_width="match_parent" android:layout_height="match_parent"
+    <androidx.core.widget.NestedScrollView android:id="@+id/detail_scroll" android:layout_width="match_parent" android:layout_height="match_parent"
         android:scrollbars="none">
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
             android:orientation="vertical" android:paddingBottom="32dp">
@@ -36,11 +36,11 @@
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                     android:orientation="horizontal" android:layout_marginTop="16dp">
                     <Button android:id="@+id/detail_play"
-                        android:layout_width="0dp" android:layout_weight="1" android:layout_height="46dp"
+                        android:layout_width="0dp" android:layout_weight="1" android:layout_height="48dp"
                         android:textAllCaps="false" android:textColor="#FF000000" android:fontFamily="sans-serif-medium"
                         android:background="@drawable/btn_play_hero" android:textSize="16sp"/>
                     <TextView android:id="@+id/detail_sources"
-                        android:layout_width="wrap_content" android:layout_height="46dp" android:layout_marginStart="10dp"
+                        android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="10dp"
                         android:gravity="center" android:paddingStart="16dp" android:paddingEnd="18dp"
                         android:background="@drawable/btn_secondary" android:text="Versions" android:textColor="@color/nova_white"
                         android:textSize="14sp" android:fontFamily="sans-serif-medium"
@@ -54,19 +54,26 @@
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                     android:orientation="horizontal" android:layout_marginTop="10dp">
                     <Button android:id="@+id/detail_list"
-                        android:layout_width="0dp" android:layout_weight="1" android:layout_height="42dp"
-                        android:textAllCaps="false" android:textColor="@color/nova_white"
-                        android:background="@drawable/btn_secondary" android:textSize="14sp"/>
+                        android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent"
+                        android:minHeight="60dp" android:paddingStart="4dp" android:paddingEnd="4dp"
+                        android:paddingTop="8dp" android:paddingBottom="8dp" android:maxLines="2"
+                        android:drawableTop="@drawable/ic_add" android:drawableTint="@color/nova_white" android:drawablePadding="2dp"
+                        android:text="My List" android:textAllCaps="false" android:textColor="@color/nova_white"
+                        android:background="@drawable/btn_secondary" android:textSize="13sp"/>
                     <Button android:id="@+id/detail_trailer"
-                        android:layout_width="0dp" android:layout_weight="1" android:layout_height="42dp"
-                        android:layout_marginStart="10dp" android:text="▶  Trailer"
-                        android:textAllCaps="false" android:textColor="@color/nova_white"
-                        android:background="@drawable/btn_secondary" android:textSize="14sp"/>
+                        android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:layout_marginStart="10dp"
+                        android:minHeight="60dp" android:paddingStart="4dp" android:paddingEnd="4dp"
+                        android:paddingTop="8dp" android:paddingBottom="8dp" android:maxLines="2"
+                        android:drawableTop="@drawable/ic_play" android:drawableTint="@color/nova_white" android:drawablePadding="2dp"
+                        android:text="Trailer" android:contentDescription="Trailer" android:textAllCaps="false" android:textColor="@color/nova_white"
+                        android:background="@drawable/btn_secondary" android:textSize="13sp"/>
                     <Button android:id="@+id/detail_download"
-                        android:layout_width="0dp" android:layout_weight="1" android:layout_height="42dp"
-                        android:layout_marginStart="10dp" android:text="⬇  Download"
-                        android:textAllCaps="false" android:textColor="@color/nova_white"
-                        android:background="@drawable/btn_secondary" android:textSize="14sp"/>
+                        android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:layout_marginStart="10dp"
+                        android:minHeight="60dp" android:paddingStart="4dp" android:paddingEnd="4dp"
+                        android:paddingTop="8dp" android:paddingBottom="8dp" android:maxLines="2"
+                        android:drawableTop="@drawable/ic_download" android:drawableTint="@color/nova_white" android:drawablePadding="2dp"
+                        android:text="Download" android:textAllCaps="false" android:textColor="@color/nova_white"
+                        android:background="@drawable/btn_secondary" android:textSize="13sp"/>
                 </LinearLayout>
 
                 <TextView android:id="@+id/detail_overview"
@@ -84,14 +91,15 @@
                         android:layout_width="wrap_content" android:layout_height="wrap_content" android:orientation="horizontal"/>
                 </HorizontalScrollView>
                 <TextView android:id="@+id/download_season"
-                    android:layout_width="wrap_content" android:layout_height="34dp"
-                    android:layout_marginStart="16dp" android:layout_marginTop="10dp"
+                    android:layout_width="wrap_content" android:layout_height="48dp"
+                    android:layout_marginStart="16dp" android:layout_marginTop="4dp"
                     android:gravity="center" android:paddingStart="14dp" android:paddingEnd="14dp"
-                    android:background="@drawable/btn_secondary" android:text="⬇  Download Season"
+                    android:background="@drawable/btn_secondary_inset" android:text="Download Season"
+                    android:drawableStart="@drawable/ic_download" android:drawableTint="@color/nova_white" android:drawablePadding="8dp"
                     android:textColor="@color/nova_white" android:textSize="13sp"/>
                 <androidx.recyclerview.widget.RecyclerView android:id="@+id/episode_list"
                     android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp" android:nestedScrollingEnabled="false"/>
+                    android:layout_marginTop="4dp" android:nestedScrollingEnabled="false"/>
             </LinearLayout>
 
             <TextView android:id="@+id/cast_title"
@@ -116,11 +124,22 @@
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
 
-    <ImageButton android:id="@+id/detail_back"
-        android:layout_width="40dp" android:layout_height="40dp" android:layout_margin="12dp"
-        android:background="@drawable/circle_glass" android:src="@drawable/ic_back" android:contentDescription="Back"/>
-    <ImageButton android:id="@+id/detail_share"
-        android:layout_width="40dp" android:layout_height="40dp" android:layout_margin="12dp" android:layout_gravity="top|end"
-        android:background="@drawable/circle_glass" android:src="@drawable/ic_share" android:padding="10dp"
-        android:scaleType="fitCenter" android:contentDescription="Share"/>
+    <!-- Turns solid as the header scrolls away; only then does it take the taps between its buttons -->
+    <LinearLayout android:id="@+id/detail_bar"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical"
+        android:paddingStart="8dp" android:paddingEnd="8dp" android:paddingTop="4dp" android:paddingBottom="4dp"
+        android:background="@color/nova_black" android:importantForAccessibility="no">
+            <ImageButton android:id="@+id/detail_back"
+                android:layout_width="48dp" android:layout_height="48dp" android:padding="14dp" android:scaleType="fitCenter"
+                android:background="@drawable/circle_glass_inset" android:src="@drawable/ic_back" android:contentDescription="Back"/>
+            <TextView android:id="@+id/detail_bar_title"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:paddingStart="8dp" android:paddingEnd="8dp" android:gravity="center"
+                android:maxLines="1" android:ellipsize="end" android:alpha="0" android:importantForAccessibility="no"
+                android:textColor="@color/nova_white" android:textSize="17sp" android:fontFamily="sans-serif-medium"/>
+            <ImageButton android:id="@+id/detail_share"
+                android:layout_width="48dp" android:layout_height="48dp" android:padding="14dp" android:scaleType="fitCenter"
+                android:background="@drawable/circle_glass_inset" android:src="@drawable/ic_share" android:contentDescription="Share"/>
+    </LinearLayout>
 </FrameLayout>

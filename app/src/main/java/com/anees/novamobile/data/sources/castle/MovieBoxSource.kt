@@ -126,8 +126,12 @@ object MovieBoxSource {
             val h = apiHeaders(bearer) + mapOf(
                 "Referer" to "https://fmoviesunblocked.net/spa/videoPlayPage/movies/${s.detailPath}?id=${s.id}&type=/movie/detail",
                 "Origin" to "https://fmoviesunblocked.net")
-            fun call(path: String) = client.newCall(Request.Builder().url("$BASE/wefeed-h5api-bff/subject/$path?$q")
-                .apply { h.forEach { (k, v) -> header(k, v) } }.build()).execute().use { r -> r.body?.string()?.let { unwrap(JSONObject(it)) } }
+            // Each on its own: "play" now answers 403, and that must not lose what "download" lists
+            fun call(path: String) = runCatching {
+                client.newCall(Request.Builder().url("$BASE/wefeed-h5api-bff/subject/$path?$q")
+                    .apply { h.forEach { (k, v) -> header(k, v) } }.build()).execute()
+                    .use { r -> if (r.isSuccessful) r.body?.string()?.let { unwrap(JSONObject(it)) } else null }
+            }.getOrNull()
             val play = call("play")
             val dl = call("download")
             val all = listOfNotNull(play?.optJSONArray("streams"), dl?.optJSONArray("downloads")).flatMap { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }

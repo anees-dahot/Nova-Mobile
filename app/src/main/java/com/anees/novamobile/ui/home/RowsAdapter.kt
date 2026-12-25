@@ -28,8 +28,8 @@ sealed class HomeItem {
         val progress: List<Float>? = null,
         val subtitles: List<String?>? = null,
         val ranked: Boolean = false,
-        /** Genre rows: (type, TMDB genre id) the title opens in Browse. */
-        val browse: Pair<com.anees.novamobile.data.model.MediaType, Int>? = null
+        /** Where the header's chevron goes; null = no chevron. */
+        val more: SeeAll? = null
     ) : HomeItem()
 }
 
@@ -95,6 +95,8 @@ class RowsAdapter(private val cb: RowCallbacks) : ListAdapter<HomeItem, Recycler
     inner class RowVH(v: View) : RecyclerView.ViewHolder(v) {
         private val title: TextView = v.findViewById(R.id.row_title)
         private val list: RecyclerView = v.findViewById(R.id.row_list)
+        private val header: View = v.findViewById(R.id.row_header)
+        private val chevron: View = v.findViewById(R.id.row_more)
         private var key: String? = null
 
         init {
@@ -105,9 +107,10 @@ class RowsAdapter(private val cb: RowCallbacks) : ListAdapter<HomeItem, Recycler
 
         fun bind(row: HomeItem.Row) {
             key = row.key
-            title.text = if (row.browse != null) "${row.title}  ›" else row.title
-            title.contentDescription = if (row.browse != null) "${row.title}, see all" else null
-            if (row.browse != null) title.setOnClickListener { cb.onRowMore(row) } else { title.setOnClickListener(null); title.isClickable = false }
+            title.text = row.title
+            chevron.visibility = if (row.more != null) View.VISIBLE else View.GONE
+            header.contentDescription = if (row.more != null) "${row.title}, see all" else null
+            if (row.more != null) header.setOnClickListener { cb.onRowMore(row) } else { header.setOnClickListener(null); header.isClickable = false }
             list.adapter = MediaCardAdapter(row.cards, row.progress, row.subtitles, row.wide, row.ranked,
                 onFocus = cb::onCardFocused,
                 onLongClick = { i, c -> cb.onCardLongClick(row, i, c) },
@@ -121,6 +124,7 @@ class RowsAdapter(private val cb: RowCallbacks) : ListAdapter<HomeItem, Recycler
     /** Grey card shapes while the first load runs (no cache yet). */
     class SkeletonVH(v: View) : RecyclerView.ViewHolder(v) {
         private val list: RecyclerView = v.findViewById(R.id.row_list)
+        init { v.findViewById<View>(R.id.row_more).visibility = View.GONE; v.pulse() }
         fun bind(item: HomeItem.Skeleton) {
             val dp = itemView.resources.displayMetrics.density
             itemView.findViewById<TextView>(R.id.row_title).text = ""

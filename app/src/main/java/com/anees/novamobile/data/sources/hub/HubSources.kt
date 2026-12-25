@@ -1,5 +1,6 @@
 package com.anees.novamobile.data.sources.hub
 
+import com.anees.novamobile.data.api.RetrofitClient
 import android.util.Base64
 import android.util.Log
 import com.anees.novamobile.data.sources.LinkProbe
@@ -40,7 +41,32 @@ object HubSources {
             domainsTriedAt = now
             VmHttp.get(DOMAINS, mapOf("User-Agent" to UA), 6_000)?.let { runCatching { JSONObject(it) }.getOrNull() }?.let { domains = it; domainsAt = System.currentTimeMillis() }
         }
-        return domains?.optString(key)?.takeIf { it.startsWith("http") }?.trimEnd('/') ?: fallback
+        return movedTo(domains?.optString(key)?.takeIf { it.startsWith("http") }?.trimEnd('/') ?: fallback)
+    }
+
+    private val moved = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, String>>()
+
+    /**
+     * Where [base] lives today. These sites change address every few weeks (new18 → new19) and the old one redirects
+     * to the new front page, dropping the search: it looked like "nothing found". Asked once, kept for 6 hours.
+     */
+    private suspend fun movedTo(base: String): String {
+        moved[base]?.let { (at, to) -> if (System.currentTimeMillis() - at < 6 * 3600_000L) return to }
+        val end = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                RetrofitClient.base.newBuilder().callTimeout(com.anees.novamobile.data.api.NetPace.scale(8_000), java.util.concurrent.TimeUnit.MILLISECONDS).build()
+                    .newCall(okhttp3.Request.Builder().url("$base/").header("User-Agent", UA).build()).execute()
+                    .use { r -> if (r.isSuccessful) r.request.url.toString() else null }   // body never read
+            }.getOrNull()
+        } ?: return base   // didn't answer: not remembered, asked again next time
+        return movedBase(base, end).also { moved[base] = System.currentTimeMillis() to it }
+    }
+
+    /** The new address, only when it is plainly the same site (same name, other number or ending); else [base]. */
+    internal fun movedBase(base: String, end: String): String {
+        fun host(u: String) = u.substringAfter("://").substringBefore("/").lowercase()
+        fun name(u: String) = host(u).split('.').let { it.getOrNull(it.size - 2) ?: "" }
+        return if (host(end) != host(base) && name(end) == name(base)) end.substringBefore("://") + "://" + host(end) else base
     }
 
     private val headers get() = mapOf("User-Agent" to UA, "Accept" to "text/html,*/*")
@@ -77,19 +103,19 @@ object HubSources {
             doc.select(".episode-item").toList().filter { it.select(".episode-title").text().contains(s) }
                 .flatMap { it.select(".episode-download-item").toList() }.filter { it.text().contains(e) }
         }
-        data class Rel(val name: String, val bytes: Long?, val height: Int, val link: String)
+        data class Rel(val name: String, val bytes: Long?, val height: Int, val links: List<String>)
         val rels = items.mapNotNull { el ->
             val name = el.select(".file-title, .episode-file-title").text().trim().ifBlank { el.text().take(160) }
-            val link = el.select("a").map { it.absUrl("href") }.firstOrNull { it.contains("hubcloud") || it.contains("?id=") } ?: return@mapNotNull null
+            val links = releaseLinks(el).ifEmpty { return@mapNotNull null }
             val meta = ReleaseInfo.parse(name)
-            Rel(name, meta?.bytes ?: Regex("""([\d.]+)\s?(GB|MB)""").find(el.text())?.let { sizeOf(it.value) }, ReleaseInfo.height(name) ?: 0, link)
+            Rel(name, meta?.bytes ?: Regex("""([\d.]+)\s?(GB|MB)""").find(el.text())?.let { sizeOf(it.value) }, ReleaseInfo.height(name) ?: 0, links)
         }
         if (rels.isEmpty()) return null
         // One release per height: the smallest (streams best); every height offered
         val picks = rels.filter { it.height > 0 }.groupBy { it.height }.map { (_, l) -> l.minBy { it.bytes ?: Long.MAX_VALUE } }
             .ifEmpty { listOf(rels.minBy { it.bytes ?: Long.MAX_VALUE }) }.sortedBy { it.height }.take(4)
         val files = coroutineScope {
-            picks.map { r -> async { withTimeoutOrNull(20_000) { runCatching { hubCloud(resolveRedirect(r.link)) }.getOrNull() }?.let { r to it } } }.awaitAll().filterNotNull()
+            picks.map { r -> async { withTimeoutOrNull(com.anees.novamobile.data.api.NetPace.scale(20_000)) { r.links.firstNotNullOfOrNull { runCatching { hubLink(it, headers) }.getOrNull() } }?.let { r to it } } }.awaitAll().filterNotNull()
         }
         if (files.isEmpty()) return null
         val options = files.map { (r, f) ->
@@ -101,6 +127,16 @@ object HubSources {
         return WebStreamSniffer.Sniffed(top.url, emptyMap(), UA, emptyList(), height = top.height,
             options = options.takeIf { it.size > 1 }, meta = top.meta)
     }
+
+    /**
+     * A release block's links, HubCloud buttons first. Both buttons go through the same "?id=" gateway, so only the
+     * button text tells them apart; HubDrive is kept as a second try.
+     */
+    internal fun releaseLinks(el: org.jsoup.nodes.Element): List<String> = el.select("a[href]")
+        .map { it.text() to it.absUrl("href") }
+        .filter { (_, u) -> u.contains("hubcloud") || u.contains("hubdrive") || u.contains("?id=") }
+        .sortedByDescending { (text, u) -> text.contains("HubCloud", true) || u.contains("hubcloud") }
+        .map { it.second }.distinct().take(3)
 
     // ── HDHub4u ───────────────────────────────────────────────────────────────
 
@@ -163,7 +199,7 @@ object HubSources {
         val pageMeta = ReleaseInfo.parse(best.title)
         val (files, watch) = coroutineScope {
             val w = async { watchUrl?.let { hdStream(it, pageMeta) } }
-            picks.map { r -> async { withTimeoutOrNull(20_000) { runCatching { hubLink(r.link, h) }.getOrNull() }?.let { r to it } } }.awaitAll().filterNotNull() to w.await()
+            picks.map { r -> async { withTimeoutOrNull(com.anees.novamobile.data.api.NetPace.scale(20_000)) { runCatching { hubLink(r.link, h) }.getOrNull() }?.let { r to it } } }.awaitAll().filterNotNull() to w.await()
         }
         if (files.isEmpty()) return watch?.also { Log.i(TAG, "hdhub4u: files dead, WATCH stream for \"${best.title.take(60)}\"") }
         val options = files.map { (r, f) ->
@@ -178,7 +214,7 @@ object HubSources {
     }
 
     /** hdstream4u embed (packed JS → jwplayer HLS), only if its playlist answers. */
-    private suspend fun hdStream(url: String, pageMeta: StreamMeta?): WebStreamSniffer.Sniffed? = withTimeoutOrNull(12_000) {
+    private suspend fun hdStream(url: String, pageMeta: StreamMeta?): WebStreamSniffer.Sniffed? = withTimeoutOrNull(com.anees.novamobile.data.api.NetPace.scale(12_000)) {
         val s = runCatching { com.anees.novamobile.ui.player.UniversalExtractor.extract(url, UA) }.getOrNull() ?: return@withTimeoutOrNull null
         if (!LinkProbe.alive(s.url, s.headers)) return@withTimeoutOrNull null
         s.copy(meta = (pageMeta ?: StreamMeta()).copy(server = "HDStream"))
@@ -219,7 +255,7 @@ object HubSources {
         val picks = rels.groupBy { it.height }.map { (_, l) -> l.minBy { it.bytes ?: Long.MAX_VALUE } }.sortedBy { it.height }.take(4)
         val pageMeta = ReleaseInfo.parse(hit.optString("post_title"))
         val files = coroutineScope {
-            picks.map { r -> async { withTimeoutOrNull(20_000) { runCatching {
+            picks.map { r -> async { withTimeoutOrNull(com.anees.novamobile.data.api.NetPace.scale(20_000)) { runCatching {
                 if (r.link.contains("hubcloud")) hubCloud(r.link)
                 else VmHttp.get(r.link, h, 10_000)?.let { Regex("""https?://[^"'\s]*hubcloud[^"'\s]*/drive/[^"'\s]+""").find(it)?.value }?.let { hubCloud(it) }
             }.getOrNull() }?.let { r to it } } }.awaitAll().filterNotNull()
@@ -275,7 +311,7 @@ object HubSources {
 
     /**
      * HubCloud drive page → its links page → the first direct file that actually answers: R2 "FSL", then PixelDrain,
-     * then 10Gbps. Listed links are often dead (PixelDrain decoys shared by every quality, 10Gbps workers answering
+     * the "Download File" worker, then 10Gbps. Listed links are often dead (PixelDrain decoys shared by every quality, 10Gbps workers answering
      * 500), so each is probed; a page with no live link is "no file", and the next quality or source is used.
      */
     suspend fun hubCloud(url: String): HubFile? {
@@ -287,10 +323,7 @@ object HubSources {
         val bytes = sizeOf(doc.select("#size").text())
         val name = doc.title().trim().ifBlank { null }
         val links = doc.select("a[href]").map { it.text().trim() to it.absUrl("href") }
-        val fsl = links.filter { it.first.contains("FSL") || it.second.contains("r2.cloudflarestorage.com") || it.second.contains("r2.dev") }.map { it.second }
-        val pixel = links.filter { it.second.contains("pixeldrain") }
-            .mapNotNull { (_, u) -> Regex("""/u/([A-Za-z0-9]+)""").find(u)?.groupValues?.get(1)?.let { "https://pixeldrain.dev/api/file/$it" } }
-        val quick = (fsl + pixel).distinct().take(4)
+        val quick = directLinks(links)
         // Probed together; the first live one in preference order wins
         val live = coroutineScope { quick.map { u -> async { u.takeIf { LinkProbe.alive(it) } } }.awaitAll() }.firstOrNull { it != null }
         if (live != null) return HubFile(live, bytes, name)
@@ -300,6 +333,16 @@ object HubSources {
             final.substringAfter("link=", "").takeIf { it.startsWith("http") }?.let { java.net.URLDecoder.decode(it, "UTF-8") } ?: final.takeIf { !it.contains("hubcloud") }
         }?.takeIf { LinkProbe.alive(it) } ?: return null
         return HubFile(fast, bytes, name)
+    }
+
+    /** A links page's direct files, in preference order: R2 "FSL", PixelDrain, then the plain "Download File" worker. */
+    internal fun directLinks(links: List<Pair<String, String>>): List<String> {
+        val fsl = links.filter { it.first.contains("FSL") || it.second.contains("r2.cloudflarestorage.com") || it.second.contains("r2.dev") }.map { it.second }
+        val pixel = links.filter { it.second.contains("pixeldrain") }
+            .mapNotNull { (_, u) -> Regex("""/u/([A-Za-z0-9]+)""").find(u)?.groupValues?.get(1)?.let { "https://pixeldrain.dev/api/file/$it" } }
+        // Its path holds the file name, spaces included: encoded here, as the player sends the link as it is
+        val plain = links.filter { it.first.startsWith("Download File", true) && it.second.contains(".workers.dev") }.map { it.second.replace(" ", "%20") }
+        return ((fsl + pixel).distinct().take(4) + plain.take(2)).distinct()
     }
 
     /** Walks redirects (bodies never read) until one carries "link=" or the chain ends; the last URL. */

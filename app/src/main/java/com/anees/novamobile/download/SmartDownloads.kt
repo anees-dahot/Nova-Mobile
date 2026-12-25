@@ -8,6 +8,7 @@ import androidx.media3.exoplayer.offline.DownloadService
 import com.anees.novamobile.data.local.LocalStore
 import com.anees.novamobile.data.model.MediaCard
 import com.anees.novamobile.data.model.MediaType
+import com.anees.novamobile.ui.common.aired
 import com.anees.novamobile.data.repository.MediaRepository
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
@@ -65,12 +66,12 @@ object SmartDownloads {
         val out = mutableListOf<Pair<Int, Int>>()
         var s = season
         var e = episode
-        var eps = runCatching { repo.getSeasonEpisodes(card.id, s) }.getOrDefault(emptyList()).map { it.episodeNumber }
+        var eps = runCatching { repo.getSeasonEpisodes(card.id, s) }.getOrDefault(emptyList()).filter { it.aired() }.map { it.episodeNumber }
         while (out.size < n) {
             val nextE = eps.filter { it > e }.minOrNull()
             if (nextE != null) { out += s to nextE; e = nextE; continue }
             s++; e = 0
-            eps = runCatching { repo.getSeasonEpisodes(card.id, s) }.getOrDefault(emptyList()).map { it.episodeNumber }
+            eps = runCatching { repo.getSeasonEpisodes(card.id, s) }.getOrDefault(emptyList()).filter { it.aired() }.map { it.episodeNumber }
             if (eps.isEmpty()) break
         }
         return out

@@ -176,4 +176,13 @@ class ScraperInfoTest {
             assertEquals(1, hits.get())
         } finally { server.shutdown() }
     }
+
+    @Test fun episodeNamesWithoutATitleAreNotAnotherTitle() {
+        val t = "Breaking Bad"
+        assertEquals(null, ReleaseInfo.mentions("Season 1 [Hindi Dubbed (ORG) + English] 1080p BluRay x264 [1.5GB/E]", t))
+        assertEquals(null, ReleaseInfo.mentions("720p HEVC WEB-DL Dual Audio ESubs", t))
+        assertEquals(true, ReleaseInfo.mentions("[18+] Breaking Bad (Season 1 - 5) Dual Audio 480p", t))
+        assertEquals(false, ReleaseInfo.mentions("People Just Do Nothing Big in Japan 1080p WEB-DL", "Jawan"))
+        assertEquals(false, ReleaseInfo.mentions("Kalki 2898 AD 2024 1080p Hindi", "Jawan"))
+    }
 }

@@ -43,6 +43,7 @@ object CastleTvSource {
     private val JSON = "application/json".toMediaType()
     private const val MIN_MATCH = 0.6
     private val HEIGHT = Regex("(\\d{3,4})[pP]")
+    private val RESOLUTIONS = listOf(3, 2, 1)
 
     private var key: String? = null
     private var keyAt = 0L
@@ -117,24 +118,44 @@ object CastleTvSource {
         get("$BASE/film-api/v1.9.9/movie?$QUERY&movieId=$movieId&packageName=$PKG")
             ?.let { decrypt(it, sec) }?.let { it.optJSONObject("data") ?: it }
 
-    /** One stream (720p/1080p where offered) for a language, or the default audio when [languageId] is null. */
+    /**
+     * One stream for a language (default audio when [languageId] is null), at the highest resolution the API allows:
+     * it answers "permissionDenied" for some, and then the next lower one is asked.
+     */
     private suspend fun video(sec: String, movieId: String, episodeId: String, languageId: String?): WebStreamSniffer.Sniffed? {
+        for (resolution in RESOLUTIONS) {
+            val data = videoData(sec, movieId, episodeId, languageId, resolution) ?: return null
+            if (!data.optBoolean("permissionDenied")) return stream(data, resolution)
+        }
+        return null
+    }
+
+    private suspend fun videoData(sec: String, movieId: String, episodeId: String, languageId: String?, resolution: Int): JSONObject? {
         val body = JSONObject(mapOf(
             "mode" to "1", "appMarket" to "GuanWang", "clientType" to "1", "woolUser" to "false",
             "apkSignKey" to SIGN, "androidVersion" to "13", "movieId" to movieId, "episodeId" to episodeId,
-            "isNewUser" to "true", "resolution" to "3", "packageName" to PKG,
+            "isNewUser" to "true", "resolution" to resolution.toString(), "packageName" to PKG,
         )).apply { if (languageId != null) put("languageId", languageId) }
         val text = post("$BASE/film-api/v2.0.1/movie/getVideo2?clientType=1&packageName=$PKG&channel=IndiaA&lang=en-US", body.toString()) ?: return null
-        val data = decrypt(text, sec)?.let { it.optJSONObject("data") ?: it } ?: return null
+        return decrypt(text, sec)?.let { it.optJSONObject("data") ?: it }
+    }
+
+    /** Height of the file handed out for [resolution]: the listed entry with that number, not the best listed one. */
+    internal fun heightOf(data: JSONObject, resolution: Int): Int? {
+        val videos = data.optJSONArray("videos")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }.orEmpty()
+        val description = videos.firstOrNull { it.optInt("resolution") == resolution }?.optString("resolutionDescription")
+            ?: data.optString("resolutionDescription")
+        return HEIGHT.find(description)?.groupValues?.get(1)?.toIntOrNull()
+    }
+
+    private fun stream(data: JSONObject, resolution: Int): WebStreamSniffer.Sniffed? {
         val url = data.optString("videoUrl").takeIf { it.startsWith("http") } ?: return null
         val caps = data.optJSONArray("subtitles")?.let { arr ->
             (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.mapNotNull { o -> o.optString("url").takeIf { u -> u.startsWith("http") }?.let { u ->
                 u to com.anees.novamobile.ui.player.ReleaseInfo.langCode(listOf("languageName", "language", "lang", "title", "name").firstNotNullOfOrNull { k -> o.optString(k).takeIf { it.isNotBlank() } }) } }
         }.orEmpty().take(6)
         val subs = caps.map { it.first }
-        // "HD 720P" / "SD 480P": the best listed is what resolution=3 hands out
-        val height = data.optJSONArray("videos")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("resolutionDescription") } }
-            .orEmpty().plus(data.optString("resolutionDescription")).mapNotNull { HEIGHT.find(it)?.groupValues?.get(1)?.toIntOrNull() }.maxOrNull()
+        val height = heightOf(data, resolution)
         val meta = com.anees.novamobile.ui.player.StreamMeta(
             durationSec = listOf("duration", "videoDuration", "totalTime").firstNotNullOfOrNull { k -> data.optString(k).toDoubleOrNull()?.toInt()?.takeIf { it > 0 } }
                 ?.let { if (it > 100_000) it / 1000 else it },   // some builds answer in ms

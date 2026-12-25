@@ -29,4 +29,14 @@ class LinkProbeTest {
         )
         assertEquals(listOf(true, true, false, false, false, false, true), got)
     }
+
+    @Test fun playlistIsMarkedOnce() {
+        assertEquals("https://a.b/playlist/1?token=x#.m3u8", LinkProbe.playlistUrl("https://a.b/playlist/1?token=x"))
+        assertEquals("https://a.b/x.M3U8?y=1", LinkProbe.playlistUrl("https://a.b/x.M3U8?y=1"))
+    }
+
+    @Test fun firstEntrySkipsTags() {
+        assertEquals("seg-1.ts", LinkProbe.firstEntry("#EXTM3U\n#EXTINF:4,\n\n  seg-1.ts \nseg-2.ts"))
+        assertEquals(null, LinkProbe.firstEntry("#EXTM3U\n#EXT-X-ENDLIST"))
+    }
 }

@@ -1,5 +1,7 @@
 package com.anees.novamobile.ui.downloads
 
+import com.anees.novamobile.ui.home.loadThumb
+import com.anees.novamobile.ui.home.chipBackground
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
@@ -115,7 +117,7 @@ class DownloadsShowFragment : Fragment() {
         }
         column.addView(LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            background = GradientDrawable().apply { setColor(0xFF0E0E10.toInt()); setStroke(1, 0x14FFFFFF) }
+            background = GradientDrawable().apply { setColor(Color.BLACK); setStroke(1, 0x14FFFFFF) }
             setPadding(16.dp, 12.dp, 16.dp, 14.dp)
             addView(pill("More episodes", R.drawable.ic_download, Ui.SURFACE2, Ui.TEXT).apply {
                 setOnClickListener { (activity as? MainActivity)?.openDetail(card) }
@@ -138,7 +140,7 @@ class DownloadsShowFragment : Fragment() {
             setImageResource(R.drawable.ic_back); contentDescription = "Back"
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x66000000) }
             setOnClickListener { parentFragmentManager.popBackStack() }
-        }, FrameLayout.LayoutParams(40.dp, 40.dp).apply { setMargins(12.dp, 12.dp, 0, 0) })
+        }, FrameLayout.LayoutParams(48.dp, 48.dp).apply { setMargins(8.dp, 8.dp, 0, 0) })
         attachSwipeToDelete()
         if (card.type == MediaType.SERIES) {
             viewLifecycleOwner.lifecycleScope.launch {
@@ -190,10 +192,10 @@ class DownloadsShowFragment : Fragment() {
                 chips.addView(TextView(ctx).apply {
                     text = "Season $s"; textSize = 14f
                     setTextColor(if (s == season) Color.BLACK else Ui.TEXT)
-                    background = GradientDrawable().apply { cornerRadius = 16f.dp; setColor(if (s == season) Color.WHITE else Ui.SURFACE2) }
-                    setPadding(14.dp, 6.dp, 14.dp, 6.dp)
+                    gravity = android.view.Gravity.CENTER
+                    chipBackground(GradientDrawable().apply { cornerRadius = 16f.dp; setColor(if (s == season) Color.WHITE else Ui.SURFACE2) })
                     setOnClickListener { season = s; Ui.tick(it); load() }
-                }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = 8.dp })
+                }, LinearLayout.LayoutParams(-2, 48.dp).apply { marginEnd = 8.dp })
             }
         }
         val done = eps.filter { it.d.state == Download.STATE_COMPLETED }
@@ -302,7 +304,7 @@ class DownloadsShowFragment : Fragment() {
             val v = h.itemView
             val done = e.d.state == Download.STATE_COMPLETED
             val ep = info["${e.m.season}:${e.m.episode}"]
-            v.findViewById<ImageView>(R.id.dl_thumb).load(ep?.stillPath?.let { "https://image.tmdb.org/t/p/w300$it" } ?: e.m.card.backdropUrl ?: e.m.card.posterUrl) { crossfade(false) }
+            v.findViewById<ImageView>(R.id.dl_thumb).loadThumb(ep?.stillPath?.let { "https://image.tmdb.org/t/p/w300$it" } ?: e.m.card.backdropUrl ?: e.m.card.posterUrl)
             v.findViewById<TextView>(R.id.dl_title).text = ep?.name?.takeIf { it.isNotBlank() }?.let { "${e.m.episode}. $it" } ?: "Episode ${e.m.episode}"
             v.findViewById<TextView>(R.id.dl_sub).apply {
                 text = if (done) listOfNotNull(DownloadUi.size(ctx, e.d.bytesDownloaded), e.m.quality?.let { "${it}p" },

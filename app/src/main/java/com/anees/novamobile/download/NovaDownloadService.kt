@@ -17,8 +17,17 @@ import com.anees.novamobile.R
 /** Keeps downloads running with the app closed; one progress notification for the whole queue. */
 @UnstableApi
 class NovaDownloadService : DownloadService(
-    1001, DEFAULT_FOREGROUND_NOTIFICATION_UPDATE_INTERVAL, NovaDownloads.CHANNEL, R.string.downloads_channel, 0
+    NovaDownloadService.NOTE_ID, DEFAULT_FOREGROUND_NOTIFICATION_UPDATE_INTERVAL, NovaDownloads.CHANNEL, R.string.downloads_channel, 0
 ) {
+    companion object {
+        const val NOTE_ID = 1001
+        /** This service is up and owns the progress notification. */
+        @Volatile var running = false; private set
+    }
+
+    override fun onCreate() { super.onCreate(); running = true }
+    override fun onDestroy() { running = false; super.onDestroy() }
+
     override fun getDownloadManager(): DownloadManager = NovaDownloads.manager(this)
 
     override fun getScheduler(): Scheduler = PlatformScheduler(this, 1001)
@@ -55,7 +64,7 @@ class NovaDownloadService : DownloadService(
         val first = running.firstOrNull()
         (first ?: downloads.firstOrNull())?.let { DownloadMeta.of(it) }?.let { DownloadNotifier.poster(this, it.card) }?.let { b.setLargeIcon(it) }
         if (first != null && running.size == 1)
-            b.addAction(R.drawable.ic_delete, "Cancel", service(2, buildRemoveDownloadIntent(this, NovaDownloadService::class.java, first.request.id, false)))
+            b.addAction(R.drawable.ic_delete, "Cancel", DownloadNotifier.action(this, DownloadActionReceiver.DELETE, first.request.id, 2))
 
         when {
             blocked != null -> {
